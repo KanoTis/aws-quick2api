@@ -32,6 +32,12 @@ export interface OutboundTurnFrameParams {
   isIncognito: boolean;
   hasThreadAttachments?: boolean;
   editBranch?: OutboundEditBranch;
+  /** Optional native MCP skill preloads (e.g. `["client_tools"]`). */
+  preloadSkills?: readonly string[];
+  /** Optional scheduled task-lane anchor ID (`task_id`) for `scheduled-*` threads. */
+  taskId?: string;
+  /** Forces `direct_chat: false` (required for native `putOutpost` MCP tool orchestration). */
+  forceDirectChatFalse?: boolean;
 }
 
 export function resolveEffectiveThinkingEffort(params: {
@@ -91,6 +97,9 @@ export function buildOutboundChatFrame(params: OutboundTurnFrameParams): Record<
     isIncognito,
     hasThreadAttachments,
     editBranch,
+    preloadSkills,
+    taskId,
+    forceDirectChatFalse,
   } = params;
 
   const hasClientTools = turn.tools.length > 0 && turn.toolChoice !== "none";
@@ -121,7 +130,9 @@ export function buildOutboundChatFrame(params: OutboundTurnFrameParams): Record<
     canonicalModel,
   });
   const effectiveDirectChat =
-    hasClientTools && (!isFinal || (!hasThreadAttachments && attachments.length === 0 && !effectiveWebSearch));
+    !forceDirectChatFalse &&
+    hasClientTools &&
+    (!isFinal || (!hasThreadAttachments && attachments.length === 0 && !effectiveWebSearch));
 
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const locale = process.env.AWS_QUICK_LOCALE?.trim() || "en";
@@ -183,11 +194,13 @@ export function buildOutboundChatFrame(params: OutboundTurnFrameParams): Record<
       agent_mode: effectiveAgentMode,
       ...(chatAgentId ? { chat_agent_id: chatAgentId } : {}),
       ...(effectiveThinkingEffort ? { thinking_effort: effectiveThinkingEffort } : {}),
+      ...(taskId ? { task_id: taskId } : {}),
       auto_routing: isFinal && turn.requestedModel.trim().toLowerCase() === "auto",
       web_search_enabled: effectiveWebSearch,
-      // Enable `direct_chat` for client-tool turns without attachments or native web search so AWS Quick
-      // skips cloud workspace orchestration and directly honors structured `<tool_call>` output.
+      // Enable `direct_chat` for legacy XML client-tool turns without attachments or native web search;
+      // disabled for native `putOutpost` MCP turns so AWS Quick runs `preload_skills` + tool dispatch.
       direct_chat: effectiveDirectChat,
+      ...(preloadSkills && preloadSkills.length > 0 ? { preload_skills: [...preloadSkills] } : {}),
       voice_mode: false,
       voice_id: "matthew",
       tts_speed: 1.1,

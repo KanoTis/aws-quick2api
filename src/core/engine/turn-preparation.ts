@@ -433,6 +433,7 @@ export function buildTurnBaseExecMeta(params: {
   effectiveSystemPromptChars: number;
   warmFallbackToCold?: boolean;
   normalizedChatAgentId?: string;
+  toolBridge?: "native_outpost" | "xml";
 }): TurnExecMeta {
   return {
     slotId: params.lease.slotId,
@@ -444,6 +445,7 @@ export function buildTurnBaseExecMeta(params: {
     agentMode: params.agentMode,
     thinkingEffort: params.thinkingEffort,
     effectiveSystemPromptChars: params.effectiveSystemPromptChars,
+    ...(params.toolBridge ? { toolBridge: params.toolBridge } : {}),
     ...(params.warmFallbackToCold ? { warmFallbackToCold: true } : {}),
     ...(!params.normalizedChatAgentId ? { usedDefaultSystemAgent: true } : {}),
   };
@@ -616,6 +618,7 @@ export async function prepareTurnPayloadAndChunks(params: {
       effectiveSystemPromptChars,
       warmFallbackToCold: turnOpts?.warmFallbackToCold,
       normalizedChatAgentId,
+      ...(hasActiveClientTools ? { toolBridge: "xml" as const } : {}),
     });
 
   // Bind execution metadata for tracing/ledger immediately, while explicitly keeping `flushEarly`

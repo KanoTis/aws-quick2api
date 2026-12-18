@@ -886,6 +886,15 @@ try {
 
   await auditCurrentView("1440-zh-light-overview");
   await evalJs(`document.querySelector('[data-tab="credentials"]').click()`);
+  for (let i = 0; i < 40; i += 1) {
+    const ready = await evalJs(`(() => {
+      const rows = document.querySelectorAll('#credTableBody tr').length;
+      const btn = document.getElementById('credSyncQuotaBtn');
+      return rows >= 7 && Boolean(btn) && !btn.disabled;
+    })()`);
+    if (ready) break;
+    await sleep(100);
+  }
   await sleep(140);
   await auditCurrentView("1440-zh-light-credentials");
 
@@ -895,10 +904,15 @@ try {
   quotaCalls.length = 0;
   holdBatchOpen = true;
   await evalJs(`document.getElementById("credSyncQuotaBtn").click()`);
-  await sleep(70);
+  for (let i = 0; i < 20; i += 1) {
+    const opened = await evalJs(`Boolean(document.getElementById("uiConfirmModal")?.classList.contains("open"))`);
+    if (opened) break;
+    await sleep(40);
+  }
   await auditCurrentView("1440-zh-light-modal-confirm");
   await evalJs(`document.getElementById("uiConfirmOkBtn").click()`);
-  await sleep(120);
+  for (let i = 0; i < 20 && quotaCalls.length === 0; i += 1) await sleep(50);
+  await sleep(60);
   assert.equal(quotaCalls.length, 1, "Batch 1 should dispatch exactly 1 /v1/quota request while held open");
   assert.equal(quotaCalls[0].slotIds.length, 5, "Batch 1 must enforce 5-per-batch chunk size");
   await auditCurrentView("1440-zh-light-credentials-batching");
@@ -1086,7 +1100,15 @@ try {
   stateSettings.customAgentPrompt = "Custom QA coding assistant instructions.";
   stateSettings.customAgentPromptBaseHash = "00000000";
   await cdp("Page.reload", {}, sessionId);
-  await sleep(480);
+  for (let i = 0; i < 40; i += 1) {
+    const ready = await evalJs(`(() => {
+      const tab = document.querySelector('[data-tab="routing"]');
+      const badge = document.getElementById("promptSuiteStateBadge");
+      return Boolean(tab && badge && badge.classList.contains("pill-warn"));
+    })()`);
+    if (ready) break;
+    await sleep(80);
+  }
   await evalJs(`document.querySelector('[data-tab="routing"]').click()`);
   await sleep(140);
   assert.equal(

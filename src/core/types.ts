@@ -66,6 +66,26 @@ export function parseSanitizeClientSystemPromptMode(raw: unknown): SanitizeClien
   return "whitelist";
 }
 
+export type ToolBridgeMode = "auto" | "native" | "xml";
+
+export function parseToolBridgeMode(raw: unknown): ToolBridgeMode {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (val === "native") return "native";
+  if (val === "xml") return "xml";
+  return "auto";
+}
+
+export type StructuredHistoryBlock =
+  | { type: "text"; text: string }
+  | { type: "image" }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; toolUseId: string; content: string; isError?: boolean; hasImages?: boolean };
+
+export interface StructuredHistoryTurn {
+  role: "user" | "assistant";
+  blocks: StructuredHistoryBlock[];
+}
+
 export interface NormalizedTool {
   name: string;
   description?: string;
@@ -137,6 +157,8 @@ export interface ParsedProtocolTurn {
   /** Gateway-generated JSON/JSON-Schema constraint bridged from `response_format` / `text.format` / `output_config.format` (preserved even when `SANITIZE_CLIENT_SYSTEM_PROMPT=strip`). */
   structuredOutputPrompt?: string;
   fullTranscriptText: string;
+  /** Structured conversation history for native `store/sessions` import on the Outpost MCP tool lane. */
+  structuredHistory?: StructuredHistoryTurn[];
   priorPrefixHash?: string;
   currentInputPrefixHash?: string;
   /** Number of completed assistant turns preceding the current user/tool input group. */
@@ -249,6 +271,8 @@ export interface GatewayConfig {
   toolBridgeExtraNote?: string;
   /** Optional client `systemPrompt` handling (`SANITIZE_CLIENT_SYSTEM_PROMPT`, default `"whitelist"`): `"whitelist"` = extract ONLY workspace env (`cwd`/platform) + user project rules (`CLAUDE.md`/`AGENTS.md`/`.cursor/rules`) + `ToolSearch` index from heavy coding IDE/CLI wrappers while keeping plain chat & custom business API prompts intact, `"false"` = verbatim passthrough on plain chat + minimal conflicting CLI/IDE identity removal on tool turns, `"true"` = soften IDE anti-bypass wrappers & fold high-risk skill descriptions while preserving rules, `"strip"` = drop client system prompt keeping only tool schemas & JSON constraints. */
   sanitizeClientSystemPrompt?: SanitizeClientSystemPromptMode;
+  /** Tool bridge transport mode (`TOOL_BRIDGE_MODE`, default `"auto"`): `"auto"` (OAuth native Outpost MCP / Web XML fallback), `"native"` (native Outpost MCP only), or `"xml"` (legacy `<tool_call>` bridge). */
+  toolBridgeMode?: ToolBridgeMode;
   /** Emit routed model & thinking effort header in thinking/reasoning block (`SHOW_ROUTED_MODEL_IN_THINKING`, default `"true"`: `"true"` | `"always"` | `"false"`). */
   showRoutedModelInThinking?: RoutedModelThinkingMode;
   /** Optional per-credential AWS Quick custom agent IDs keyed by slotId (`KEY_CHAT_AGENT_IDS`). */

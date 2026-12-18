@@ -91,6 +91,30 @@ export function clampSurrogateStart(str: string, start: number): number {
 }
 
 /**
+ * Splits `text` into a UTF-8 byte-bounded `head` (<= `maxBytes`, surrogate-safe) and remaining `tail`.
+ */
+export function sliceUtf8ByBytes(text: string, maxBytes: number): { head: string; tail: string } {
+  const input = text || "";
+  if (maxBytes <= 0) return { head: "", tail: input };
+  if (!input || Buffer.byteLength(input, "utf8") <= maxBytes) {
+    return { head: input, tail: "" };
+  }
+  let lo = 0;
+  let hi = Math.min(input.length, maxBytes);
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const safeMid = clampSurrogateEnd(input, mid);
+    if (Buffer.byteLength(input.slice(0, safeMid), "utf8") <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const splitIdx = clampSurrogateEnd(input, lo);
+  return { head: input.slice(0, splitIdx), tail: input.slice(splitIdx) };
+}
+
+/**
  * Build a compact inline wrapper prompt when an oversized (>59.6KB) conversation/context
  * has been uploaded out-of-band as a `.txt` attachment. Preserves BOTH the opening of the
  * latest user request (for "question first, logs after" inputs) and the trailing context inline

@@ -15,11 +15,13 @@ import path from "node:path";
 import {
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  parseToolBridgeMode,
   type AutoDisabledState,
   type GatewayConfig,
   type LbStrategy,
   type RoutedModelThinkingMode,
   type SanitizeClientSystemPromptMode,
+  type ToolBridgeMode,
   type TrustProxyPolicy,
 } from "./types.js";
 import {
@@ -250,6 +252,7 @@ export function loadConfigFromEnv(
       ? env.TOOL_BRIDGE_EXTRA_NOTE.replace(/\\n/g, "\n").trim().slice(0, 600) || undefined
       : undefined,
     sanitizeClientSystemPrompt: parseSanitizeClientSystemPromptMode(env.SANITIZE_CLIENT_SYSTEM_PROMPT),
+    toolBridgeMode: parseToolBridgeMode(env.TOOL_BRIDGE_MODE),
     showRoutedModelInThinking: parseRoutedModelThinkingMode(
       env.SHOW_ROUTED_MODEL_IN_THINKING !== undefined && env.SHOW_ROUTED_MODEL_IN_THINKING !== ""
         ? env.SHOW_ROUTED_MODEL_IN_THINKING
@@ -381,6 +384,7 @@ export function buildUpdatedPoolEnvContent(
     proactiveWorkspaceTools?: boolean;
     toolBridgeExtraNote?: string;
     sanitizeClientSystemPrompt?: SanitizeClientSystemPromptMode;
+    toolBridgeMode?: ToolBridgeMode;
     showRoutedModelInThinking?: RoutedModelThinkingMode;
   },
 ): string {
@@ -426,6 +430,9 @@ export function buildUpdatedPoolEnvContent(
       : {}),
     ...(typeof state.sanitizeClientSystemPrompt === "string"
       ? { SANITIZE_CLIENT_SYSTEM_PROMPT: state.sanitizeClientSystemPrompt }
+      : {}),
+    ...(typeof state.toolBridgeMode === "string"
+      ? { TOOL_BRIDGE_MODE: state.toolBridgeMode }
       : {}),
     ...(typeof state.showRoutedModelInThinking === "string"
       ? { SHOW_ROUTED_MODEL_IN_THINKING: state.showRoutedModelInThinking }

@@ -546,7 +546,12 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "Opus 5.5 工具防漂移": "Opus 5.5 Anti-Drift",
       "可自定义": "Customizable",
       "一键复制全部（发给 AI）": "Copy All for AI",
-      "复制全部提示词 Markdown 摘要，方便粘贴给 AI 辅助评估或改写": "Copy all prompt groups as Markdown to paste into an AI assistant for review or tuning"
+      "复制全部提示词 Markdown 摘要，方便粘贴给 AI 辅助评估或改写": "Copy all prompt groups as Markdown to paste into an AI assistant for review or tuning",
+      "工具调用桥接模式": "Tool Bridge Mode",
+      "OAuth 账号优先走原生 Outpost MCP 通道，Web Cookie 等自动回退 XML 桥接（推荐）。": "Uses native Outpost MCP for OAuth accounts and falls back to XML bridge for Web Cookie accounts (recommended).",
+      "自动（原生 Outpost · 默认推荐）": "Auto (Native Outpost · Default)",
+      "仅原生 Outpost MCP 通道": "Native Outpost MCP Only",
+      "传统 XML <tool_call> 桥接": "Legacy XML <tool_call> Bridge"
     };
 
 

@@ -6,7 +6,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     function execModeLabel(mode) {
       if (mode === "incognito") return tr("无痕隐私", "Incognito");
       if (mode === "cloud") return tr("云端留存", "Cloud Saved");
-      if (mode === "parked_tool_resume") return tr("增量续跑", "Incremental");
+      if (mode === "parked_tool_resume") return tr("同连接续传", "Tool Resume");
       if (mode === "warm_incremental") return tr("增量复用", "Incremental");
       if (mode === "fresh") return tr("标准会话", "Standard");
       return "—";
@@ -267,6 +267,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           "Timing: TTFT " + (d.ttftMs != null ? (d.ttftMs / 1000).toFixed(2) + "s" : "—") + " / Total " + (d.durationMs != null ? (d.durationMs / 1000).toFixed(2) + "s" : "—"),
           "Tokens: in=" + (m.inputTokens || 0) + " cache_read=" + (m.cacheReadTokens || 0) + " cache_write=" + (m.cacheWriteTokens || 0) + " out=" + (m.outputTokens || 0) + " reasoning=" + (m.reasoningTokens || 0),
           "Account: " + (d.accountLabel || d.maskedKey || "—") + " | Mode: " + (d.execMode || "—") + " | Client: " + (d.client || "—") + " (" + (d.clientKeyName || "—") + ")",
+          ...(d.toolBridge ? ["ToolBridge: " + d.toolBridge + (typeof d.preloadMs === "number" && Number.isFinite(d.preloadMs) ? (" (" + Math.round(d.preloadMs) + "ms)") : "")] : []),
           ...(Array.isArray(d.recoveryEvents) && d.recoveryEvents.length ? ["Recoveries: " + d.recoveryEvents.join(", ")] : []),
           ...(d.errorMessage ? ["Error: " + d.errorMessage] : []),
         ];
@@ -318,9 +319,11 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
 
       const sentChars = d.upstreamSentChars || 0;
       const totalChars = d.transcriptTotalChars || 0;
-      const savedNote = (d.execMode === "parked_tool_resume" || d.execMode === "warm_incremental")
-        ? (tr('仅发增量 ', 'Sent delta ') + fmt(sentChars) + tr(' 字 (客户端带全量 ', ' ch (skipped ') + fmt(totalChars) + tr(' 字未重传)', ' ch full context)'))
-        : (tr('全量发送 ', 'Full send ') + fmt(sentChars) + tr(' 字', ' ch'));
+      const savedNote = (d.execMode === "parked_tool_resume" && d.toolBridge === "native_outpost")
+        ? tr("复用驻留 Outpost WS 直传 tool_result（零重放）", "Reused parked Outpost WS for tool_result (zero replay)")
+        : (d.execMode === "parked_tool_resume" || d.execMode === "warm_incremental")
+          ? (tr('仅发增量 ', 'Sent delta ') + fmt(sentChars) + tr(' 字 (客户端带全量 ', ' ch (skipped ') + fmt(totalChars) + tr(' 字未重传)', ' ch full context)'))
+          : (tr('全量发送 ', 'Full send ') + fmt(sentChars) + tr(' 字', ' ch'));
       const fp = d.fingerprint || {};
       const row = (k, v) => '<div class="kv-item"><span>' + k + '</span><strong class="mono">' + v + '</strong></div>';
       const tools = d.toolNames || [];
@@ -360,6 +363,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         oauth_refresh_retry: tr('OAuth 过期原地刷新重试', 'OAuth 401 refresh retry'),
         conn_limit_retry: tr('单号并发上限清连重试', 'Conn-limit eviction retry'),
         single_slot_transient_retry: tr('单号瞬断自愈重试', 'Single-slot transient retry'),
+        skill_preload_retry: tr('技能预加载重试', 'Skill Preload Retry'),
       };
       const fallbackEvents = [];
       if (d.warmFallbackToCold) fallbackEvents.push(tr('热会话失效回退冷重放', 'Warm thread fell back to cold replay'));
@@ -409,12 +413,27 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         tr('输出 ', 'Out ') + fmtTok(m.outputTokens),
         ...(Number(m.reasoningTokens || 0) > 0 ? [tr('思考 ', 'Reason ') + fmtTok(m.reasoningTokens)] : []),
       ];
+      const toolBridgeRowHtml = d.toolBridge
+        ? (() => {
+            const isNative = d.toolBridge === "native_outpost";
+            const hasPreload = isNative && typeof d.preloadMs === "number" && Number.isFinite(d.preloadMs) && d.preloadMs >= 0;
+            const bridgeLabel = isNative
+              ? (tr('原生 Outpost', 'Native Outpost') + (hasPreload ? (' · ' + Math.round(d.preloadMs) + 'ms') : ''))
+              : tr('XML 桥接', 'XML Bridge');
+            const pillCls = isNative ? 'pill pill-blue' : 'pill';
+            return row(
+              esc(tr('工具桥接通道', 'Tool Bridge')),
+              '<span class="' + pillCls + '" style="display:inline-flex;width:fit-content;align-self:flex-start;margin-top:2px;">' + esc(bridgeLabel) + '</span>'
+            );
+          })()
+        : '';
       $("drBody").innerHTML =
         waterfallHtml +
         '<div class="kv-grid">' +
           '<div class="kv-item"><span>' + esc(tr('执行模式 & 网络实发', 'Execution Mode & Payload')) + '</span><strong>' + esc(execModeLabel(d.execMode) + (d.agentMode ? (' · ' + d.agentMode) : '')) + '</strong><span style="margin-top:2px;">' + esc(savedNote) + '</span></div>' +
           '<div class="kv-item"><span>' + esc(tr('首包 TTFT / 总耗时 & Tokens', 'TTFT / Total & Tokens')) + '</span><strong class="mono">' + ttft + ' / ' + dur + '</strong><span class="mono" style="margin-top:2px;">' + esc(extraTokParts.join(' · ')) + '</span></div>' +
           ctxRowHtml +
+          toolBridgeRowHtml +
           row(esc(tr('调用 Key / 账号分组', 'Client Key / Account Group')), esc(d.clientKeyName || '—') + ' / ' + esc(d.accountGroup || tr('全局凭证池（未分组）', 'Global Pool (Ungrouped)'))) +
           row(esc(tr('消息数 / 附图', 'Messages / Images')), fmt(d.messageCount || 0) + ' / ' + fmt(d.imageCount || 0)) +
           row(esc(tr('输出字数 / 思考 / 工具调用', 'Output Chars / Thinking / Tool Calls')), fmt(d.outputChars || 0) + ' / ' + (d.hasThinking ? tr('有', 'Yes') : tr('无', 'No')) + (d.thinkingEffort ? ' (' + esc(d.thinkingEffort) + ')' : '') + ' / ' + (d.emittedToolCallsCount || 0)) +

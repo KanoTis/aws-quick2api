@@ -10,6 +10,8 @@ import {
   type NormalizedTool,
   type NormalizedToolResult,
   type ParsedProtocolTurn,
+  type StructuredHistoryBlock,
+  type StructuredHistoryTurn,
   type TurnTokenMetrics,
 } from "../core/types.js";
 import {
@@ -22,6 +24,8 @@ import { deriveConversationAffinityKey } from "../core/session-affinity.js";
 import { parseStopSequences } from "../core/stop-sequence-matcher.js";
 import { formatHistoryToolCall } from "../core/tool-bridge.js";
 import {
+  appendStructuredTurnBlocks,
+  coerceToolInputObject,
   collectTurnEvents,
   dedupeSupersededMidSystemNotices,
   estimateImageTokens,
@@ -155,6 +159,8 @@ export function parseResponsesRequest(
 
   const transcriptLines: string[] = [];
   const items: HashableDialogItem[] = [];
+  const collectStructuredHistory = tools.length > 0 && toolChoice !== "none";
+  const structuredHistory: StructuredHistoryTurn[] = [];
   const allImages: NormalizedImage[] = [];
   const allFiles: NormalizedFile[] = [];
   const trailingToolResults: NormalizedToolResult[] = [];
@@ -165,6 +171,9 @@ export function parseResponsesRequest(
   if (typeof body.input === "string") {
     transcriptLines.push(body.input);
     items.push({ role: "user", text: body.input, images: [], hasTools: false });
+    if (collectStructuredHistory && body.input) {
+      appendStructuredTurnBlocks(structuredHistory, "user", [{ type: "text", text: body.input }]);
+    }
   } else if (Array.isArray(body.input)) {
     for (const item of body.input) {
       if (!isRecord(item)) continue;
@@ -224,6 +233,16 @@ export function parseResponsesRequest(
             content: outStr,
             ...(outImages.length ? { images: outImages } : {})
           });
+          if (collectStructuredHistory) {
+            appendStructuredTurnBlocks(structuredHistory, "user", [
+              {
+                type: "tool_result",
+                toolUseId: callId,
+                content: outStr,
+                ...(outImages.length > 0 ? { hasImages: true } : {}),
+              },
+            ]);
+          }
         }
         items.push({
           role: "tool",
@@ -275,6 +294,16 @@ export function parseResponsesRequest(
                   : {};
         const toolCallLine = `[ASSISTANT]:\n${formatHistoryToolCall(name, rawRespArgs, callId, takenToolLowerNames)}`;
         transcriptLines.push(toolCallLine);
+        if (collectStructuredHistory && callId.trim() && name.trim()) {
+          appendStructuredTurnBlocks(structuredHistory, "assistant", [
+            {
+              type: "tool_use",
+              id: callId.trim(),
+              name: name.trim(),
+              input: coerceToolInputObject(rawRespArgs),
+            },
+          ]);
+        }
         items.push({
           role: "assistant",
           text: "",
@@ -298,6 +327,9 @@ export function parseResponsesRequest(
           const line = `[USER]:\n[Compacted Context Summary]\n${summary}`;
           transcriptLines.push(line);
           items.push({ role: "user", text: summary, images: [], hasTools: false, formattedLine: line });
+          if (collectStructuredHistory) {
+            appendStructuredTurnBlocks(structuredHistory, "user", [{ type: "text", text: `[Compacted Context Summary]\n${summary}` }]);
+          }
         }
         continue;
       }
@@ -323,6 +355,13 @@ export function parseResponsesRequest(
           const userLine = `[USER]:\n${text || placeholder}`;
           transcriptLines.push(userLine);
           items.push({ role: "user", text, images, ...(files.length > 0 ? { files } : {}), hasTools: false, formattedLine: userLine });
+          if (collectStructuredHistory) {
+            const uBlocks: StructuredHistoryBlock[] = [];
+            if (text) uBlocks.push({ type: "text", text });
+            for (let i = 0; i < images.length; i += 1) uBlocks.push({ type: "image" });
+            for (const f of files) uBlocks.push({ type: "text", text: `[File: ${f.filename}]` });
+            appendStructuredTurnBlocks(structuredHistory, "user", uBlocks);
+          }
           if (trailingToolResults.length > 0) {
             if (text.trim()) trailingUserText = [trailingUserText, text.trim()].filter(Boolean).join("\n");
             trailingImages.push(...images);
@@ -337,7 +376,12 @@ export function parseResponsesRequest(
           trailingToolResults.length = 0;
           trailingUserText = undefined;
           trailingImages.length = 0;
-          if (text.trim()) transcriptLines.push(`[ASSISTANT]:\n${text}`);
+          if (text.trim()) {
+            transcriptLines.push(`[ASSISTANT]:\n${text}`);
+            if (collectStructuredHistory) {
+              appendStructuredTurnBlocks(structuredHistory, "assistant", [{ type: "text", text }]);
+            }
+          }
           items.push({ role: "assistant", text, images, hasTools: false });
         }
         continue;
@@ -389,7 +433,12 @@ export function parseResponsesRequest(
         trailingToolResults.length = 0;
         trailingUserText = undefined;
         trailingImages.length = 0;
-        if (text.trim()) transcriptLines.push(`[ASSISTANT]:\n${text}`);
+        if (text.trim()) {
+          transcriptLines.push(`[ASSISTANT]:\n${text}`);
+          if (collectStructuredHistory) {
+            appendStructuredTurnBlocks(structuredHistory, "assistant", [{ type: "text", text }]);
+          }
+        }
         items.push({ role: "assistant", text, images, hasTools: false });
       } else {
         sawNonSystemTurn = true;
@@ -397,6 +446,13 @@ export function parseResponsesRequest(
         const userLine = `[USER]:\n${text || placeholder}`;
         transcriptLines.push(userLine);
         items.push({ role: "user", text, images, ...(files.length > 0 ? { files } : {}), hasTools: false, formattedLine: userLine });
+        if (collectStructuredHistory) {
+          const uBlocks: StructuredHistoryBlock[] = [];
+          if (text) uBlocks.push({ type: "text", text });
+          for (let i = 0; i < images.length; i += 1) uBlocks.push({ type: "image" });
+          for (const f of files) uBlocks.push({ type: "text", text: `[File: ${f.filename}]` });
+          appendStructuredTurnBlocks(structuredHistory, "user", uBlocks);
+        }
         // A user message that follows tool outputs is the same turn's trailing user text
         // (mirrors the Chat Completions path); without this the new text was silently dropped on resume.
         if (trailingToolResults.length > 0) {
@@ -468,6 +524,7 @@ export function parseResponsesRequest(
     trailingToolResults,
     ...(trailingUserText ? { trailingUserText } : {}),
     ...(trailingImages.length ? { trailingImages } : {}),
+    ...(structuredHistory.length > 0 ? { structuredHistory } : {}),
     hasToolResults,
     stream: body.stream === true,
     ...(stopSequences ? { stopSequences } : {}),

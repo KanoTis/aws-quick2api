@@ -15,6 +15,7 @@ import {
 import {
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  parseToolBridgeMode,
   type AutoDisabledState,
 } from "../types.js";
 import {
@@ -80,6 +81,7 @@ export function initPoolRoutingState(config: UpstreamKeyPoolConfig): PoolRouting
       ? { toolBridgeExtraNote: config.toolBridgeExtraNote.trim().slice(0, 600) }
       : {}),
     sanitizeClientSystemPrompt: parseSanitizeClientSystemPromptMode(config.sanitizeClientSystemPrompt),
+    toolBridgeMode: parseToolBridgeMode(config.toolBridgeMode),
     showRoutedModelInThinking: parseRoutedModelThinkingMode(config.showRoutedModelInThinking),
     ...(chatAgentId ? { chatAgentId } : {}),
   };
@@ -105,6 +107,7 @@ export function getPoolRoutingSettings(routing: PoolRoutingState): PoolRoutingSe
     proactiveWorkspaceTools: routing.proactiveWorkspaceTools,
     ...(routing.toolBridgeExtraNote ? { toolBridgeExtraNote: routing.toolBridgeExtraNote } : {}),
     sanitizeClientSystemPrompt: routing.sanitizeClientSystemPrompt,
+    toolBridgeMode: routing.toolBridgeMode ?? "auto",
     showRoutedModelInThinking: routing.showRoutedModelInThinking,
     ...(routing.chatAgentId ? { chatAgentId: routing.chatAgentId } : {}),
   };
@@ -171,6 +174,9 @@ export function applyPoolRoutingSettingsPatch(
   }
   if (patch.sanitizeClientSystemPrompt !== undefined) {
     routing.sanitizeClientSystemPrompt = parseSanitizeClientSystemPromptMode(patch.sanitizeClientSystemPrompt);
+  }
+  if (patch.toolBridgeMode !== undefined) {
+    routing.toolBridgeMode = parseToolBridgeMode(patch.toolBridgeMode);
   }
   if (patch.showRoutedModelInThinking !== undefined) {
     routing.showRoutedModelInThinking = parseRoutedModelThinkingMode(patch.showRoutedModelInThinking);
@@ -310,6 +316,7 @@ export function buildPersistedPoolState(ctx: {
     proactiveWorkspaceTools: routing.proactiveWorkspaceTools,
     toolBridgeExtraNote: routing.toolBridgeExtraNote ?? "",
     sanitizeClientSystemPrompt: routing.sanitizeClientSystemPrompt,
+    toolBridgeMode: routing.toolBridgeMode ?? "auto",
     showRoutedModelInThinking: routing.showRoutedModelInThinking,
   };
 }
@@ -398,6 +405,9 @@ export function hydratePoolOnBoot(ctx: HydratePoolOnBootContext): void {
       } else {
         routing.sanitizeClientSystemPrompt = persistedSanitize;
       }
+    }
+    if (persistedState.toolBridgeMode !== undefined) {
+      routing.toolBridgeMode = parseToolBridgeMode(persistedState.toolBridgeMode);
     }
     if (persistedState.showRoutedModelInThinking !== undefined) {
       routing.showRoutedModelInThinking = parseRoutedModelThinkingMode(persistedState.showRoutedModelInThinking);

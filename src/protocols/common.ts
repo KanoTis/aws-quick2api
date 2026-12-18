@@ -5,6 +5,8 @@ import type {
   NormalizedImage,
   NormalizedToolCall,
   ParsedProtocolTurn,
+  StructuredHistoryBlock,
+  StructuredHistoryTurn,
   TurnTokenMetrics
 } from "../core/types.js";
 
@@ -336,6 +338,41 @@ export function estimateImageTokens(imageCount: number): number {
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Appends structured history blocks onto `turns`, merging consecutive turns with the same role
+ * so multi-item tool calls / tool results (OpenAI Chat & Responses) form clean alternating turns.
+ */
+export function appendStructuredTurnBlocks(
+  turns: StructuredHistoryTurn[],
+  role: "user" | "assistant",
+  blocks: readonly StructuredHistoryBlock[],
+): void {
+  if (!blocks.length) return;
+  const last = turns[turns.length - 1];
+  if (last && last.role === role) {
+    last.blocks.push(...blocks);
+  } else {
+    turns.push({ role, blocks: [...blocks] });
+  }
+}
+
+/** Coerces a protocol tool-call argument payload (JSON string or object) into a plain object. */
+export function coerceToolInputObject(raw: unknown): Record<string, unknown> {
+  if (isRecord(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      return { raw: trimmed };
+    }
+    return { raw: trimmed };
+  }
+  return {};
 }
 
 /**

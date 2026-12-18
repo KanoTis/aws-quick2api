@@ -1,0 +1,26 @@
+NOTICE — Third-Party Open-Source Acknowledgements & Protocol Attribution
+========================================================================
+
+aws-quick2api is licensed under the MIT License (see ./LICENSE).
+
+This project acknowledges and credits the following open-source project for its
+public protocol research and architectural inspiration:
+
+  - Jinxuans/AWS-Quick2API
+    Repository: https://github.com/Jinxuans/AWS-Quick2API
+    License: MIT License
+
+Specifically, aws-quick2api's native Outpost MCP tool engine draws protocol
+insights from Jinxuans/AWS-Quick2API's publicly documented MIT-licensed
+research into AWS Quick's upstream mechanisms, including:
+
+  1. Virtual-device MCP server registration via `putOutpost`;
+  2. Skill-preloading experiments (`preload_skills` / `aqe_preload_complete`);
+  3. Parallel `toolStep` tool-call collection semantics; and
+  4. Structured conversation history import via `store/sessions`.
+
+Clean-Room Implementation Note:
+All code in `aws-quick2api` implementing these protocol mechanisms is written
+clean-room in TypeScript as part of `aws-quick2api`'s independent gateway
+architecture. No source files were copied verbatim; full MIT attribution is
+provided in honor of the upstream open-source research.

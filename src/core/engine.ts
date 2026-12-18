@@ -24,6 +24,10 @@ import {
   type OnTurnExecMeta,
   type TurnLeaseOptions,
 } from "./engine/engine-helpers.js";
+import {
+  executeNativeOutpostBridge,
+  redactTurnErrorInPlace,
+} from "./engine/native-outpost-bridge.js";
 import { StandbyWsPrewarmer } from "./engine/standby-prewarmer.js";
 import { executeTurnWithPoolCore } from "./engine/turn-failover.js";
 import {
@@ -55,9 +59,11 @@ import {
 } from "./media-utils.js";
 import { defaultPromptPipeline, PromptPipeline } from "./prompt-pipeline.js";
 import {
-  StreamingAccountPiiRedactor,
-  type UpstreamAccountIdentity,
-} from "./stream/account-pii-redactor.js";
+  NativeOutpostSessionPool,
+  OutpostJanitor,
+  type NativeOutpostApiOverrides,
+} from "./outpost-tools/index.js";
+import type { UpstreamAccountIdentity } from "./stream/account-pii-redactor.js";
 import { TaskLaneStrategy } from "./task-lane.js";
 import { deepSanitizeClientSystemPrompt } from "./tool-bridge.js";
 import {
@@ -68,6 +74,7 @@ import {
 } from "./turn-stream-runner.js";
 import { isValidRealEmail } from "../utils/hash.js";
 import {
+  parseToolBridgeMode,
   type GatewayConfig,
   type GatewayStreamEvent,
   type ParsedProtocolTurn,
@@ -124,6 +131,7 @@ export class QuickExecutionEngine {
   private readonly usageTracker: UsageTracker;
   private readonly modelListFetcher?: (apiKey: string) => Promise<SDKModel[]>;
   private readonly webSocketFactory?: QuickWebSocketFactory;
+  private readonly outpostApiOverrides?: NativeOutpostApiOverrides;
   private readonly autoEnsureCodingAgent: boolean;
   private readonly showRoutedModelInThinking: RoutedModelThinkingMode;
   private readonly webSearchEnabled: boolean;
@@ -132,6 +140,8 @@ export class QuickExecutionEngine {
   private readonly observedModelBySlotMode = new Map<string, string>();
   private readonly observedModelByMode = new Map<string, string>();
   private readonly warmPool: WarmSessionPool;
+  private readonly nativeOutpostPool: NativeOutpostSessionPool;
+  private outpostJanitor: OutpostJanitor | null = null;
   private readonly laneRegistry: ExecutionLaneRegistry;
   private readonly inflightCloudThreads = new Map<string, number>();
   private readonly standbyPrewarmer: StandbyWsPrewarmer;
@@ -142,6 +152,7 @@ export class QuickExecutionEngine {
     usageTracker: UsageTracker;
     modelListFetcher?: (apiKey: string) => Promise<SDKModel[]>;
     webSocketFactory?: QuickWebSocketFactory;
+    outpostApiOverrides?: NativeOutpostApiOverrides;
     enableStandbyPrewarmWithFactory?: boolean;
     standbyTtlMs?: number;
     standbyMaintainIntervalMs?: number;
@@ -151,6 +162,12 @@ export class QuickExecutionEngine {
     this.usageTracker = options.usageTracker;
     this.modelListFetcher = options.modelListFetcher;
     this.webSocketFactory = options.webSocketFactory;
+    this.outpostApiOverrides = options.outpostApiOverrides;
+    this.nativeOutpostPool = new NativeOutpostSessionPool({
+      ...(options.outpostApiOverrides?.unregisterOutpost
+        ? { unregisterFn: options.outpostApiOverrides.unregisterOutpost }
+        : {}),
+    });
     this.warmPool = new WarmSessionPool({
       maxWarmSessions: options.config.maxWarmSessions,
       warmSessionTtlMs: options.config.warmSessionTtlMs,
@@ -245,8 +262,9 @@ export class QuickExecutionEngine {
 
   runtimeStats() {
     const { warmIncrementalSessions, warmIdleSessions, standbyWs } = this.warmPool.stats();
+    const { parkedNativeSessions } = this.nativeOutpostPool.stats();
     return {
-      parkedToolSessions: 0,
+      parkedToolSessions: parkedNativeSessions,
       warmIncrementalSessions,
       warmIdleSessions,
       standbyWs,
@@ -279,6 +297,9 @@ export class QuickExecutionEngine {
   }
 
   async disposeAll(): Promise<void> {
+    this.outpostJanitor?.dispose();
+    this.outpostJanitor = null;
+    await this.nativeOutpostPool.disposeAll();
     this.standbyPrewarmer.dispose();
     await this.laneRegistry.disposeAll();
     this.warmPool.disposeAll();
@@ -296,6 +317,7 @@ export class QuickExecutionEngine {
     if (!opts?.keepStandby) {
       this.slotConnectedIdentities.delete(slotId);
     }
+    this.nativeOutpostPool.invalidateSlot(slotId);
     const invalidated = this.warmPool.invalidateSlot(slotId, opts);
     const standbyKeyPool = this.standbyPrewarmer.getKeyPool();
     if (!opts?.keepStandby && standbyKeyPool) {
@@ -323,6 +345,7 @@ export class QuickExecutionEngine {
    */
   rekeyWarmSessionsForSlot(oldSlotId: string, newSlotId: string, newRawKey?: string): void {
     this.warmPool.rekeySlot(oldSlotId, newSlotId, newRawKey);
+    this.nativeOutpostPool.rekeySlot(oldSlotId, newSlotId, newRawKey);
     const oldWsId = this.workingSessionIds.get(oldSlotId);
     if (oldWsId) {
       this.workingSessionIds.delete(oldSlotId);
@@ -356,6 +379,7 @@ export class QuickExecutionEngine {
     if (!opts?.keepStandby) {
       this.slotConnectedIdentities.clear();
     }
+    void this.nativeOutpostPool.disposeAll();
     const invalidated = this.warmPool.invalidateAll(opts);
     const standbyKeyPool = this.standbyPrewarmer.getKeyPool();
     if (!opts?.keepStandby && standbyKeyPool) {
@@ -371,6 +395,20 @@ export class QuickExecutionEngine {
    */
   startStandbyMaintenance(keyPool: UpstreamKeyPool): void {
     this.standbyPrewarmer.startMaintenance(keyPool);
+    if (!this.webSocketFactory && !this.outpostJanitor) {
+      this.outpostJanitor = new OutpostJanitor({
+        getAccounts: () =>
+          keyPool
+            .allManagedKeys()
+            .filter((k) => k.enabled)
+            .map((k) => ({
+              slotId: k.slotId,
+              apiKey: k.rawKey,
+              proxyUrl: keyPool.proxyUrlForKey(k.rawKey),
+            })),
+      });
+      this.outpostJanitor.start();
+    }
   }
 
   /**
@@ -467,6 +505,7 @@ export class QuickExecutionEngine {
     yield* executeTurnWithPoolCore(
       {
         warmPool: this.warmPool,
+        evictParkedNativeForSlot: (slotId) => this.nativeOutpostPool.evictOldestIdleForSlot(slotId),
         autoEnsureCodingAgent: this.autoEnsureCodingAgent,
         getAutoEnsureFailure: (slotId) => this.agentSync.getFailureRecord(slotId),
         ensureCodingAgentForKey: (apiKey, slotId, pool, proxyUrl, opts) =>
@@ -572,6 +611,67 @@ export class QuickExecutionEngine {
     const cred = parseQuickCredential(resolveEffectiveApiKey());
     const isWeb = cred.mode === "web" && Boolean(cred.web);
     const isOAuthAccount = cred.mode === "oauth" && Boolean(cred.oauth);
+    const effectiveToolBridgeMode = parseToolBridgeMode(
+      keyPool ? keyPool.getSettings().toolBridgeMode : this.config.toolBridgeMode,
+    );
+    const canUseNativeOutpost =
+      hasActiveClientTools &&
+      isOAuthAccount &&
+      Boolean(cred.oauth) &&
+      effectiveToolBridgeMode !== "xml" &&
+      (!this.webSocketFactory || Boolean(this.outpostApiOverrides) || effectiveToolBridgeMode === "native");
+
+    if (canUseNativeOutpost) {
+      const nativeSlotId = resolveEffectiveSlotId();
+      try {
+        yield* executeNativeOutpostBridge({
+          turn,
+          lease,
+          selection,
+          oauthCred: cred.oauth!,
+          slotId: nativeSlotId,
+          apiKey: resolveEffectiveApiKey(),
+          proxyUrl: resolveEffectiveProxyUrl(),
+          proxyTargetHintUrl: resolveProxyTargetHintUrl(cred, false),
+          isIncognito,
+          normalizedChatAgentId,
+          sanitizeMode,
+          config: this.config,
+          keyPool,
+          turnOpts,
+          onExecMeta,
+          upstreamAccountIdentity: resolveUpstreamAccountIdentity(cred, nativeSlotId),
+          onConnectedIdentity: (ident) =>
+            this.recordSlotConnectedIdentity(initialSlotId, warmGeneration, ident, resolveEffectiveSlotId()),
+          showRoutedModelInThinking: this.showRoutedModelInThinking,
+          observedModelHint: this.getObservedModelHint(nativeSlotId, selection.agentMode),
+          onResolvedModel: (modelId) => this.recordObservedModel(nativeSlotId, selection.agentMode, modelId),
+          nativeOutpostPool: this.nativeOutpostPool,
+          warmPool: this.warmPool,
+          usageTracker: this.usageTracker,
+          webSocketFactory: this.webSocketFactory,
+          outpostApiOverrides: this.outpostApiOverrides,
+        });
+        return;
+      } catch (nativeErr) {
+        redactTurnErrorInPlace(
+          nativeErr,
+          this.config.redactUpstreamAccountPii !== false,
+          resolveUpstreamAccountIdentity(cred, resolveEffectiveSlotId()),
+        );
+        throw nativeErr;
+      }
+    }
+    // Ensure a legacy XML / plain-chat turn on this slot never queues behind 2 parked native
+    // outpost sessions (AWS Quick enforces 2 concurrent in-flight runs per account).
+    const evictedForLegacyTurn = this.nativeOutpostPool.ensureRunCapacityForSlot(resolveEffectiveSlotId());
+    if (evictedForLegacyTurn > 0 && !this.webSocketFactory) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 200);
+        t.unref?.();
+      });
+    }
+
     const warmSlotId = resolveEffectiveSlotId();
     const warmState = borrowWarmOrEditBranch({
       warmPool: this.warmPool,
@@ -822,21 +922,11 @@ export class QuickExecutionEngine {
       yield* runTurnStream(streamParams);
     } catch (laneTurnErr) {
       laneHandle?.onTurnError?.(laneTurnErr);
-      if (this.config.redactUpstreamAccountPii !== false && laneTurnErr instanceof Error && laneTurnErr.message) {
-        const preStreamIdent = resolveUpstreamAccountIdentity(cred, resolveEffectiveSlotId());
-        const errRedactor = new StreamingAccountPiiRedactor({
-          enabled: true,
-          initialIdentity: preStreamIdent,
-        });
-        let safeMsg = errRedactor.redactString(laneTurnErr.message);
-        safeMsg = safeMsg.replace(
-          /\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:\d{12}:[^\s"'`,)]+/gi,
-          "[REDACTED_ARN]",
-        );
-        if (safeMsg !== laneTurnErr.message) {
-          laneTurnErr.message = safeMsg;
-        }
-      }
+      redactTurnErrorInPlace(
+        laneTurnErr,
+        this.config.redactUpstreamAccountPii !== false,
+        resolveUpstreamAccountIdentity(cred, resolveEffectiveSlotId()),
+      );
       throw laneTurnErr;
     } finally {
       inflightTracker.release();

@@ -70,6 +70,7 @@ const EXACT_ZH: Record<string, string> = {
   "Proxy URL must not contain a path, query (`?`), or fragment (`#`); percent-encode special characters in credentials (`%23`, `%3F`, `%2F`, `%40`).": "代理地址不能包含路径、`?` 或 `#`（密码含特殊字符请编码为 `%23`、`%3F`、`%2F`、`%40`）。",
   "Proxy credentials contain unescaped `#`, `?`, or `/` characters; percent-encode them (`%23`, `%3F`, `%2F`).": "代理账号密码包含未转义的 `#`、`?` 或 `/`，请进行 URL 百分号编码（`%23`、`%3F`、`%2F`）。",
   "Invalid `sanitizeClientSystemPrompt` value (expected 'false', 'true', 'whitelist', or 'strip').": "`sanitizeClientSystemPrompt` 参数无效（仅支持 'false'、'true'、'whitelist' 或 'strip'）。",
+  "Invalid `toolBridgeMode` value (expected 'auto', 'native', or 'xml').": "`toolBridgeMode` 参数无效（仅支持 'auto'、'native' 或 'xml'）。",
   "Invalid `showRoutedModelInThinking` value (expected 'true', 'always', or 'false').": "`showRoutedModelInThinking` 参数无效（仅支持 'true'、'always' 或 'false'）。",
   "`group` must be a string or null.": "批量分组操作必须传入字符串或 null 类型的 `group` 参数。",
   "`group` string or null is required for `set-group` action.": "批量分组操作必须传入字符串或 null 类型的 `group` 参数。",

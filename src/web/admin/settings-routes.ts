@@ -15,6 +15,7 @@ import {
   GatewayError,
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  parseToolBridgeMode,
 } from "../../core/types.js";
 import { isRecord } from "../../protocols/common.js";
 import { openAiChatAdapter } from "../../protocols/openai.js";
@@ -41,6 +42,14 @@ export async function tryHandleAdminSettingsRoutes(
   const { config, engine, keyPool, modelAccess, traceLogger, readJsonBody, sendJson } = ctx;
 
   // 5. Routing & Prompt Settings
+  if (route === "/v1/admin/settings" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      settings: buildAdminSettingsPayload(keyPool),
+    });
+    return true;
+  }
+
   if (route === "/v1/admin/settings" && req.method === "POST") {
     const body = await readJsonBody(req, config.maxBodyBytes);
     if (!isRecord(body)) throw new GatewayError("JSON object expected.", 400, "invalid_request_error");
@@ -144,6 +153,25 @@ export async function tryHandleAdminSettingsRoutes(
         );
       }
     }
+    if (body.toolBridgeMode !== undefined) {
+      if (typeof body.toolBridgeMode === "string") {
+        const rawMode = body.toolBridgeMode.trim().toLowerCase();
+        if (rawMode !== "auto" && rawMode !== "native" && rawMode !== "xml") {
+          throw new GatewayError(
+            "Invalid `toolBridgeMode` value (expected 'auto', 'native', or 'xml').",
+            400,
+            "invalid_request_error",
+          );
+        }
+        patch.toolBridgeMode = parseToolBridgeMode(rawMode);
+      } else {
+        throw new GatewayError(
+          "Invalid `toolBridgeMode` value (expected 'auto', 'native', or 'xml').",
+          400,
+          "invalid_request_error",
+        );
+      }
+    }
     if (body.showRoutedModelInThinking !== undefined) {
       if (typeof body.showRoutedModelInThinking === "boolean") {
         patch.showRoutedModelInThinking = parseRoutedModelThinkingMode(body.showRoutedModelInThinking);
@@ -188,6 +216,7 @@ export async function tryHandleAdminSettingsRoutes(
     config.proactiveWorkspaceTools = nextSettings.proactiveWorkspaceTools;
     config.toolBridgeExtraNote = nextSettings.toolBridgeExtraNote;
     config.sanitizeClientSystemPrompt = nextSettings.sanitizeClientSystemPrompt;
+    config.toolBridgeMode = nextSettings.toolBridgeMode;
     config.showRoutedModelInThinking = nextSettings.showRoutedModelInThinking;
     if ((prevSettings.taskLaneAnchorPrompt || "") !== (nextSettings.taskLaneAnchorPrompt || "")) {
       clearAllScheduledAnchorCaches();
@@ -205,6 +234,7 @@ export async function tryHandleAdminSettingsRoutes(
     if (
       (prevSettings.chatAgentId || "") !== (nextSettings.chatAgentId || "") ||
       prevSettings.sanitizeClientSystemPrompt !== nextSettings.sanitizeClientSystemPrompt ||
+      prevSettings.toolBridgeMode !== nextSettings.toolBridgeMode ||
       prevSettings.proactiveWorkspaceTools !== nextSettings.proactiveWorkspaceTools ||
       (prevSettings.toolBridgeExtraNote || "") !== (nextSettings.toolBridgeExtraNote || "")
     ) {
@@ -415,6 +445,7 @@ export async function tryHandleAdminSettingsRoutes(
         taskLaneToolSpecEvery: s.taskLaneToolSpecEvery,
         proactiveWorkspaceTools: s.proactiveWorkspaceTools,
         sanitizeClientSystemPrompt: s.sanitizeClientSystemPrompt,
+        toolBridgeMode: s.toolBridgeMode,
       },
       items,
     });

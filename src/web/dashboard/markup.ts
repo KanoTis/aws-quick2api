@@ -710,6 +710,18 @@ export const DASHBOARD_MARKUP = `
 
             <div class="setting-row">
               <div class="setting-info">
+                <h3>工具调用桥接模式 <code class="env-chip" title="对应 .env 配置项">TOOL_BRIDGE_MODE</code></h3>
+                <p id="toolBridgeModeHint">OAuth 账号优先走原生 Outpost MCP 通道，Web Cookie 等自动回退 XML 桥接（推荐）。</p>
+              </div>
+              <select id="cfgToolBridgeMode" style="width:276px;min-width:276px;flex-shrink:0;" aria-label="工具调用桥接模式">
+                <option value="auto">自动（原生 Outpost · 默认推荐）</option>
+                <option value="native">仅原生 Outpost MCP 通道</option>
+                <option value="xml">传统 XML &lt;tool_call&gt; 桥接</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
                 <h3>在思考过程顶部显示实际模型 <code class="env-chip" title="对应 .env 配置项">SHOW_ROUTED_MODEL_IN_THINKING</code></h3>
                 <p>在思考块第一行标出实际命中的底层模型与思考档位，便于核对路由结果。</p>
               </div>

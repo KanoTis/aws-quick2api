@@ -47,6 +47,7 @@ import {
 
 export interface TurnFailoverDeps {
   warmPool: WarmSessionPool;
+  evictParkedNativeForSlot?: (slotId: string) => boolean;
   autoEnsureCodingAgent: boolean;
   getAutoEnsureFailure(slotId: string): AutoEnsureFailureRecord | undefined;
   ensureCodingAgentForKey(
@@ -886,7 +887,8 @@ export async function* executeTurnWithPoolCore(
 
         const evictedParked =
           !isClientOrFilterErr && isConnLimitErr
-            ? deps.warmPool.evictParkedWsForSlot(lease.slotId, Number.POSITIVE_INFINITY)
+            ? deps.warmPool.evictParkedWsForSlot(lease.slotId, Number.POSITIVE_INFINITY) +
+              (deps.evictParkedNativeForSlot?.(lease.slotId) ? 1 : 0)
             : 0;
 
         // Retry once on the same slot after evicting idle/standby WS (or waiting ~450ms for AWS's

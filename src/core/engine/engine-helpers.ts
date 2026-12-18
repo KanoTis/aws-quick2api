@@ -34,6 +34,8 @@ export interface TurnExecMeta {
   thinkingEffort?: string;
   resolvedModel?: string;
   effectiveSystemPromptChars?: number;
+  toolBridge?: "native_outpost" | "xml";
+  preloadMs?: number;
   /**
    * Controls the SSE `flushEarly` 15s keepalive timer:
    * - `false`: disarm/cancel timer while uploading OOB attachments, dialing WS, or failing over;

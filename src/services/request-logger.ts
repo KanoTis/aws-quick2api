@@ -34,7 +34,8 @@ export type TurnRecoveryEventTag =
   | "approval_auto_denied"
   | "oauth_refresh_retry"
   | "conn_limit_retry"
-  | "single_slot_transient_retry";
+  | "single_slot_transient_retry"
+  | "skill_preload_retry";
 
 export const VALID_RECOVERY_EVENT_TAGS: ReadonlySet<TurnRecoveryEventTag> = new Set([
   "oob_archive_retry",
@@ -49,6 +50,7 @@ export const VALID_RECOVERY_EVENT_TAGS: ReadonlySet<TurnRecoveryEventTag> = new 
   "oauth_refresh_retry",
   "conn_limit_retry",
   "single_slot_transient_retry",
+  "skill_preload_retry",
 ]);
 
 export function sanitizeRecoveryEvents(raw: unknown): TurnRecoveryEventTag[] | undefined {
@@ -90,6 +92,10 @@ export interface RequestTraceSummary {
   usedDefaultSystemAgent?: boolean;
   /** Strictly allowlisted metadata-only recovery/self-healing event tags observed during this turn. */
   recoveryEvents?: TurnRecoveryEventTag[];
+  /** Metadata-only tool bridge transport used on this turn (`native_outpost` or `xml`). */
+  toolBridge?: "native_outpost" | "xml";
+  /** Metadata-only native Outpost skill preload duration in ms. */
+  preloadMs?: number;
   /** Resolved upstream AWS Quick agent mode (`fast`, `balanced`, `smart`, `advanced`). */
   agentMode?: string;
   /** Resolved upstream thinking effort sent to AWS Quick (e.g. `off`, `low`, `medium`, `high`, `max`). */
@@ -248,6 +254,8 @@ export class RequestTraceLogger {
       accountFailoverCount?: number;
       usedDefaultSystemAgent?: boolean;
       recoveryEvents?: TurnRecoveryEventTag[];
+      toolBridge?: "native_outpost" | "xml";
+      preloadMs?: number;
       agentMode?: string;
       thinkingEffort?: string;
       effectiveSystemPromptChars?: number;
@@ -279,6 +287,12 @@ export class RequestTraceLogger {
         if (!merged.includes(tag)) merged.push(tag);
       }
       rec.recoveryEvents = merged;
+    }
+    if (meta.toolBridge === "native_outpost" || meta.toolBridge === "xml") {
+      rec.toolBridge = meta.toolBridge;
+    }
+    if (typeof meta.preloadMs === "number" && Number.isFinite(meta.preloadMs) && meta.preloadMs >= 0) {
+      rec.preloadMs = Math.round(meta.preloadMs);
     }
     if (typeof meta.agentMode === "string" && meta.agentMode.trim()) {
       rec.agentMode = meta.agentMode.trim();
@@ -568,6 +582,10 @@ export class RequestTraceLogger {
             const cleanRec = sanitizeRecoveryEvents(r.recoveryEvents);
             return cleanRec ? { recoveryEvents: cleanRec } : {};
           })(),
+          ...(r.toolBridge === "native_outpost" || r.toolBridge === "xml" ? { toolBridge: r.toolBridge } : {}),
+          ...(typeof r.preloadMs === "number" && Number.isFinite(r.preloadMs) && r.preloadMs >= 0
+            ? { preloadMs: Math.round(r.preloadMs) }
+            : {}),
           ...(typeof r.agentMode === "string" && r.agentMode ? { agentMode: r.agentMode } : {}),
           ...(typeof r.thinkingEffort === "string" && r.thinkingEffort ? { thinkingEffort: r.thinkingEffort } : {}),
           ttftMs: typeof r.ttftMs === "number" ? r.ttftMs : null,

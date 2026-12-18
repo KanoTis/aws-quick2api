@@ -988,6 +988,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           oauth_refresh_retry: tr("OAuth 过期原地刷新重试", "OAuth 401 refresh retry"),
           conn_limit_retry: tr("单号并发上限清连重试", "Conn-limit eviction retry"),
           single_slot_transient_retry: tr("单号瞬断自愈重试", "Single-slot transient retry"),
+          skill_preload_retry: tr("技能预加载重试", "Skill Preload Retry"),
         };
         const recTip = tr("本轮触发自愈/重试：", "Recovery events: ") + row.recoveryEvents.map((ev) => recLabels[ev] || String(ev)).join(" · ");
         sigItems.push('<span class="pill pill-warn" title="' + esc(recTip) + '">' + esc(tr("自愈 ×", "Recovery ×") + row.recoveryEvents.length) + '</span>');
@@ -1847,6 +1848,10 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         }
         sel.value = sVal;
         syncSelectUi(sel);
+      }
+      if ($("cfgToolBridgeMode")) {
+        $("cfgToolBridgeMode").value = settings.toolBridgeMode || "auto";
+        syncSelectUi($("cfgToolBridgeMode"));
       }
       if (typeof window.__syncPromptUiState === "function") {
         window.__syncPromptUiState();

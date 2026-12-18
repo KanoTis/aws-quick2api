@@ -10,6 +10,8 @@ import {
   type NormalizedTool,
   type NormalizedToolResult,
   type ParsedProtocolTurn,
+  type StructuredHistoryBlock,
+  type StructuredHistoryTurn,
   type ToolChoiceMode,
   type TurnTokenMetrics
 } from "../core/types.js";
@@ -23,7 +25,7 @@ import { deriveConversationAffinityKey } from "../core/session-affinity.js";
 import { parseStopSequences } from "../core/stop-sequence-matcher.js";
 import { formatHistoryToolCall } from "../core/tool-bridge.js";
 import { resolveKnownModelId, resolveModelSelection } from "../services/model-catalog.js";
-import { buildStructuredOutputBridgePrompt, dedupeSupersededMidSystemNotices, officialErrorType, requireModelField, collectTurnEvents, toolRecoverySetsForTurn, estimateImageTokens, isRecord, parseDataUrlOrRemoteImage, type ProtocolAdapter } from "./common.js";
+import { appendStructuredTurnBlocks, buildStructuredOutputBridgePrompt, dedupeSupersededMidSystemNotices, officialErrorType, requireModelField, collectTurnEvents, toolRecoverySetsForTurn, estimateImageTokens, isRecord, parseDataUrlOrRemoteImage, type ProtocolAdapter } from "./common.js";
 
 function flattenAnthropicSystem(system: unknown): string | undefined {
   if (typeof system === "string") return system.trim() || undefined;
@@ -482,6 +484,8 @@ export function parseAnthropicMessagesRequest(
   const toolChoice = parseAnthropicToolChoice(body.tool_choice);
 
   const items: AnthropicTurnLine[] = [];
+  const collectStructuredHistory = tools.length > 0 && toolChoice !== "none";
+  const structuredHistory: StructuredHistoryTurn[] = [];
   const allImages: NormalizedImage[] = [];
   const allFiles: NormalizedFile[] = [];
   let trailingToolResults: NormalizedToolResult[] = [];
@@ -546,6 +550,9 @@ export function parseAnthropicMessagesRequest(
     const isLastMessage = msgIndex === lastNonSystemIndex;
 
     if (typeof rawMsg.content === "string") {
+      if (collectStructuredHistory && rawMsg.content) {
+        appendStructuredTurnBlocks(structuredHistory, role, [{ type: "text", text: rawMsg.content }]);
+      }
       items.push({
         role,
         text: rawMsg.content,
@@ -566,6 +573,7 @@ export function parseAnthropicMessagesRequest(
     const toolResultLines: string[] = [];
     const msgToolResults: NormalizedToolResult[] = [];
     const toolImagesByUseId = new Map<string, NormalizedImage[]>();
+    const turnStructuredBlocks: StructuredHistoryBlock[] = [];
 
     for (const block of rawMsg.content) {
       if (!isRecord(block)) continue;
@@ -573,17 +581,31 @@ export function parseAnthropicMessagesRequest(
 
       if (bType === "text" && typeof block.text === "string") {
         textChunks.push(block.text);
+        if (collectStructuredHistory && block.text) {
+          turnStructuredBlocks.push({ type: "text", text: block.text });
+        }
       } else if (bType === "image") {
         const img = parseAnthropicImageBlock(block);
         if (img) {
           msgImages.push(img);
           allImages.push(img);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "image" });
+          }
         }
       } else if (bType === "tool_use") {
         const id = typeof block.id === "string" ? block.id : "";
         const name = typeof block.name === "string" ? block.name : "";
         if (id || name) toolCallRefs.push({ id, name });
         toolUseLines.push(formatHistoryToolCall(name, block.input ?? {}, id, takenToolLowerNames));
+        if (collectStructuredHistory && id && name) {
+          turnStructuredBlocks.push({
+            type: "tool_use",
+            id,
+            name,
+            input: isRecord(block.input) ? block.input : {},
+          });
+        }
       } else if (bType === "tool_result") {
         const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id.trim() : "";
         const isError = block.is_error === true;
@@ -605,23 +627,48 @@ export function parseAnthropicMessagesRequest(
         toolResultLines.push(`[TOOL_RESULT id=${toolUseId}${isError ? " error=true" : ""}]:\n${text || toolFallback}\n[/TOOL_RESULT]`);
         if (toolUseId) {
           msgToolResults.push({ toolCallId: toolUseId, content: text, isError, ...(images.length ? { images } : {}) });
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({
+              type: "tool_result",
+              toolUseId,
+              content: text,
+              ...(isError ? { isError: true } : {}),
+              ...(images.length > 0 ? { hasImages: true } : {}),
+            });
+          }
         }
       } else if (bType === "document") {
         const parsed = parseAnthropicDocumentBlock(block, allFiles.length);
-        if (parsed.text) textChunks.push(parsed.text);
+        if (parsed.text) {
+          textChunks.push(parsed.text);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "text", text: parsed.text });
+          }
+        }
         if (parsed.file) {
           msgFiles.push(parsed.file);
           allFiles.push(parsed.file);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "text", text: `[File: ${parsed.file.filename}]` });
+          }
         }
       } else if (bType === "tool_reference") {
         const refName = extractToolReferenceName(block);
         if (refName) {
           referencedToolLowerNames.add(refName.toLowerCase());
-          textChunks.push(`[TOOL_REFERENCE: ${refName}]`);
+          const refText = `[TOOL_REFERENCE: ${refName}]`;
+          textChunks.push(refText);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "text", text: refText });
+          }
         }
       } else if (bType === "compaction") {
         if (typeof block.content === "string" && block.content.trim()) {
-          textChunks.push(block.content.trim());
+          const compactTxt = block.content.trim();
+          textChunks.push(compactTxt);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "text", text: compactTxt });
+          }
         }
       } else if (bType === "search_result") {
         const title = typeof block.title === "string" && block.title.trim() ? block.title.trim() : "";
@@ -634,10 +681,20 @@ export function parseAnthropicMessagesRequest(
           }
         }
         const srBody = srParts.join("\n");
-        if (title || srBody) textChunks.push(`[SEARCH_RESULT${title ? ` title="${title}"` : ""}]:\n${srBody}`);
+        if (title || srBody) {
+          const srText = `[SEARCH_RESULT${title ? ` title="${title}"` : ""}]:\n${srBody}`;
+          textChunks.push(srText);
+          if (collectStructuredHistory) {
+            turnStructuredBlocks.push({ type: "text", text: srText });
+          }
+        }
       } else {
         assertSupportedBlockType(bType);
       }
+    }
+
+    if (collectStructuredHistory && turnStructuredBlocks.length > 0) {
+      appendStructuredTurnBlocks(structuredHistory, role, turnStructuredBlocks);
     }
 
     const joinedText = textChunks.join("\n");
@@ -752,6 +809,7 @@ export function parseAnthropicMessagesRequest(
     trailingToolResults,
     ...(trailingUserText ? { trailingUserText } : {}),
     ...(trailingImages.length ? { trailingImages } : {}),
+    ...(structuredHistory.length > 0 ? { structuredHistory } : {}),
     hasToolResults: items.some((it) => it.hasTools) || trailingToolResults.length > 0,
     stream: body.stream === true,
     ...(stopSequences ? { stopSequences } : {}),

@@ -40,7 +40,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         proactiveWorkspaceTools: $("cfgProactiveWorkspaceTools") ? $("cfgProactiveWorkspaceTools").checked : true,
         toolBridgeExtraNote: extraNoteVal,
         showRoutedModelInThinking: $("cfgShowRoutedModel") ? $("cfgShowRoutedModel").value : "true",
-        sanitizeClientSystemPrompt: $("cfgSanitizeClientSystemPrompt") ? $("cfgSanitizeClientSystemPrompt").value : "whitelist"
+        sanitizeClientSystemPrompt: $("cfgSanitizeClientSystemPrompt") ? $("cfgSanitizeClientSystemPrompt").value : "whitelist",
+        toolBridgeMode: $("cfgToolBridgeMode") ? $("cfgToolBridgeMode").value : "auto"
       };
     }
 
@@ -210,6 +211,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         Boolean(cur.toolBridgeExtraNote && cur.toolBridgeExtraNote.trim()) ||
         (cur.showRoutedModelInThinking || "true") !== "true" ||
         (cur.sanitizeClientSystemPrompt || "whitelist") !== "whitelist" ||
+        (cur.toolBridgeMode || "auto") !== "auto" ||
         (hasTaskLane && (cur.taskLaneEnabled === true || cur.taskLaneStateful === false));
       btn.style.display = isModified ? "inline-flex" : "none";
     };
@@ -248,6 +250,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         if ($("cfgProactiveWorkspaceTools")) $("cfgProactiveWorkspaceTools").checked = true;
         if ($("cfgShowRoutedModel")) { $("cfgShowRoutedModel").value = "true"; syncSelectUi($("cfgShowRoutedModel")); }
         if ($("cfgSanitizeClientSystemPrompt")) { $("cfgSanitizeClientSystemPrompt").value = "whitelist"; syncSelectUi($("cfgSanitizeClientSystemPrompt")); }
+        if ($("cfgToolBridgeMode")) { $("cfgToolBridgeMode").value = "auto"; syncSelectUi($("cfgToolBridgeMode")); }
         if (typeof window.__syncPromptUiState === "function") window.__syncPromptUiState();
         if (typeof window.__syncAdvRoutingSummary === "function") window.__syncAdvRoutingSummary();
         await saveRoutingSettingsNow(tr("已恢复本面板默认设置并自动保存。", "Routing & policy settings restored to defaults."));
@@ -293,6 +296,29 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       }
     };
 
+    window.__syncToolBridgeModeHint = () => {
+      const hintEl = $("toolBridgeModeHint");
+      const selEl = $("cfgToolBridgeMode");
+      if (!hintEl || !selEl) return;
+      const mode = selEl.value || "auto";
+      if (mode === "native") {
+        hintEl.textContent = tr(
+          "仅使用原生 Outpost MCP 工具通道（需 OAuth 凭证）；不支持的凭证不再自动回退 XML。",
+          "Uses native Outpost MCP only (requires OAuth credentials); disables automatic XML fallback."
+        );
+      } else if (mode === "xml") {
+        hintEl.textContent = tr(
+          "强制使用传统 XML <tool_call> 提示词桥接，不启用 Outpost 虚拟设备与技能预加载。",
+          "Forces legacy XML <tool_call> prompt bridging without virtual Outpost registration or skill preloading."
+        );
+      } else {
+        hintEl.textContent = tr(
+          "OAuth 账号优先走原生 Outpost MCP 通道，Web Cookie 等自动回退 XML 桥接（推荐）。",
+          "Uses native Outpost MCP for OAuth accounts and falls back to XML bridge for Web Cookie accounts (recommended)."
+        );
+      }
+    };
+
     function hasPromptDefaultUpdate(mode) {
       if (mode === "agent") {
         const custom = (window.__activeCustomAgentPrompt || "").trim();
@@ -313,6 +339,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
 
     window.__syncPromptUiState = () => {
       window.__syncSanitizeModeHint();
+      if (typeof window.__syncToolBridgeModeHint === "function") window.__syncToolBridgeModeHint();
       if (typeof window.__syncPromptStrategySummary === "function") window.__syncPromptStrategySummary();
       if (typeof window.__syncResetRoutingBtn === "function") window.__syncResetRoutingBtn();
       const hasCustomAgent = !!(window.__activeCustomAgentPrompt && window.__activeCustomAgentPrompt.trim() && window.__activeCustomAgentPrompt.trim() !== (window.__defaultCustomAgentPrompt || "").trim());
@@ -632,6 +659,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       if ($("cfgTaskLaneToolSpecEvery") && typeof syncSelectUi === "function") {
         syncSelectUi($("cfgTaskLaneToolSpecEvery"));
       }
+      if ($("promptInspectorCount")) $("promptInspectorCount").textContent = "—";
       listEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--fg-muted);font-size:12px;">' + esc(tr("加载中...", "Loading...")) + '</div>';
       modal.classList.add("open");
       try {
@@ -762,6 +790,12 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         }
         window.__syncSanitizeModeHint();
         void saveRoutingSettingsNow(tr("系统提示词兼容模式已自动保存。", "System prompt compatibility mode saved."));
+      };
+    }
+    if ($("cfgToolBridgeMode")) {
+      $("cfgToolBridgeMode").onchange = () => {
+        if (typeof window.__syncToolBridgeModeHint === "function") window.__syncToolBridgeModeHint();
+        void saveRoutingSettingsNow(tr("工具调用桥接模式已自动保存。", "Tool bridge mode saved."));
       };
     }
 

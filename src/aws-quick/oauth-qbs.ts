@@ -23,16 +23,37 @@ export function formatQbsErrorField(val: unknown): string {
   return "";
 }
 
-export async function callOAuthQbsEvent(
+export type QbsHttpError = Error & {
+  httpStatus?: number;
+  oauthAlreadyRefreshed?: boolean;
+};
+
+function createQbsHttpError(
+  message: string,
+  httpStatus?: number,
+  oauthAlreadyRefreshed?: boolean,
+): QbsHttpError {
+  const err = new Error(message) as QbsHttpError;
+  if (typeof httpStatus === "number") err.httpStatus = httpStatus;
+  if (oauthAlreadyRefreshed) err.oauthAlreadyRefreshed = true;
+  return err;
+}
+
+/**
+ * Shared OAuth QBS HTTP transport (`POST https://${wsHost}/integration/quick-work/qbs-event`).
+ * Handles Bearer resolution, automatic 1x 401 force-refresh retry, bounded 429/5xx jittered
+ * backoff, and unwrapping of both `invokeAgentResponse` and direct `<eventType>Response` payloads.
+ */
+export async function postRawOAuthQbsEvent(
   cred: OAuthCredential,
-  path: string,
-  httpMethod: "GET" | "POST" | "DELETE",
-  bodyObj?: Record<string, unknown>,
+  eventType: string,
+  eventPayload: Record<string, unknown>,
   proxyUrl?: string,
   signal?: AbortSignal,
-  extraQueryParams?: Record<string, string>,
   timeoutMs?: number,
+  errorLabel?: string,
 ): Promise<unknown> {
+  const label = errorLabel || eventType;
   let forceRefresh = false;
   let failedAccessToken: string | undefined;
   let refreshedOn401 = false;
@@ -44,7 +65,7 @@ export async function callOAuthQbsEvent(
       if (signal.reason instanceof Error && signal.reason.name === "TimeoutError") {
         throw signal.reason;
       }
-      throw new Error(`qbs-event ${path} aborted by client.`);
+      throw new Error(`qbs-event ${label} aborted by client.`);
     }
     const { accessToken } = await resolveOAuthAccessToken(
       cred,
@@ -54,10 +75,7 @@ export async function callOAuthQbsEvent(
     );
     forceRefresh = false;
     failedAccessToken = undefined;
-    const surfaceType =
-      process.platform === "win32" ? "QUICK_WORK_DESKTOP_WINDOWS" : "QUICK_WORK_DESKTOP_MAC";
-    const outpostId = deriveStableOutpostId(cred.clientId);
-    const workingSessionId = crypto.randomUUID();
+
     const resp = await fetchViaOptionalProxy(
       `https://${cred.wsHost}/integration/quick-work/qbs-event`,
       {
@@ -69,27 +87,15 @@ export async function callOAuthQbsEvent(
           "x-amzn-qs-internal-trace-id": crypto.randomUUID(),
         },
         body: JSON.stringify({
-          eventType: "invokeAgent",
-          eventBody: {
-            invokeAgent: {
-              path,
-              queryParams: {
-                ...(extraQueryParams ?? {}),
-                surfaceType,
-                appVersion: QUICK_APP_VERSION,
-                _method: httpMethod,
-              },
-              body: bodyObj ?? {},
-              outpostId,
-              workingSessionId,
-            },
-          },
+          eventType,
+          eventBody: { [eventType]: eventPayload },
         }),
         ...(signal ? { signal } : {}),
       },
       proxyUrl,
       { maxRetries: attempt === 0 ? 1 : 0, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
     );
+
     if (resp.status === 401 && !refreshedOn401) {
       await resp.text().catch(() => "");
       refreshedOn401 = true;
@@ -98,7 +104,7 @@ export async function callOAuthQbsEvent(
       attempt -= 1;
       continue;
     }
-    const formatField = formatQbsErrorField;
+
     const readShortBodySummary = async (): Promise<string> => {
       try {
         const raw = (await resp.text()).replace(/\s+/g, " ").trim();
@@ -107,93 +113,151 @@ export async function callOAuthQbsEvent(
         return "";
       }
     };
+
     if ((resp.status === 429 || resp.status >= 500) && attempt + 1 < maxAttempts) {
       const summary = await readShortBodySummary();
-      lastErr = new Error(`qbs-event ${path} failed (${resp.status})${summary ? `: ${summary}` : ""}`);
+      lastErr = createQbsHttpError(
+        `qbs-event ${label} failed (${resp.status})${summary ? `: ${summary}` : ""}`,
+        resp.status,
+      );
       const jitterMs = 750 + Math.floor(Math.random() * 750);
       await sleepWithAbort(jitterMs * (attempt + 1), signal);
       continue;
     }
+
     if (!resp.ok) {
       const summary = await readShortBodySummary();
-      const err = new Error(`qbs-event ${path} failed (${resp.status})${summary ? `: ${summary}` : ""}`);
-      if (resp.status === 401 && refreshedOn401) {
-        (err as Error & { oauthAlreadyRefreshed?: boolean }).oauthAlreadyRefreshed = true;
-      }
-      throw err;
+      throw createQbsHttpError(
+        `qbs-event ${label} failed (${resp.status})${summary ? `: ${summary}` : ""}`,
+        resp.status,
+        resp.status === 401 && refreshedOn401,
+      );
     }
-    let envelope: {
-      errorMessage?: unknown;
-      error?: unknown;
-      eventResponse?: {
-        invokeAgentResponse?:
-          | string
-          | { status?: number; statusCode?: number; body?: unknown; errorMessage?: unknown; error?: unknown };
-      };
-    };
+
+    let envelope: Record<string, unknown>;
     try {
       const envText = await resp.text();
-      envelope = (envText.trim() ? JSON.parse(envText) : {}) as typeof envelope;
+      envelope = (envText.trim() ? JSON.parse(envText) : {}) as Record<string, unknown>;
     } catch {
-      throw new Error(`qbs-event ${path} returned malformed JSON envelope`);
+      throw new Error(`qbs-event ${label} returned malformed JSON envelope`);
     }
-    const envErr = formatField(envelope?.errorMessage) || formatField(envelope?.error);
+
+    const envErr = formatQbsErrorField(envelope.errorMessage) || formatQbsErrorField(envelope.error);
     if (envErr) {
-      throw new Error(`qbs-event ${path} error: ${envErr.slice(0, 220)}`);
+      throw new Error(`qbs-event ${label} error: ${envErr.slice(0, 220)}`);
     }
-    const rawInv = envelope?.eventResponse?.invokeAgentResponse;
-    let apiResp:
-      | { status?: number; statusCode?: number; body?: unknown; errorMessage?: unknown; error?: unknown }
-      | undefined;
-    if (typeof rawInv === "string") {
+
+    const eventResponse =
+      envelope.eventResponse && typeof envelope.eventResponse === "object" && !Array.isArray(envelope.eventResponse)
+        ? (envelope.eventResponse as Record<string, unknown>)
+        : undefined;
+
+    const specificKey = `${eventType}Response`;
+    const rawResp = eventResponse?.[specificKey];
+    let parsedResp: Record<string, unknown> | undefined;
+    if (typeof rawResp === "string") {
       try {
-        apiResp = rawInv.trim() ? (JSON.parse(rawInv) as typeof apiResp) : undefined;
+        const parsed = rawResp.trim() ? JSON.parse(rawResp) : undefined;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          parsedResp = parsed as Record<string, unknown>;
+        }
       } catch {
-        throw new Error(`qbs-event ${path} returned malformed invokeAgentResponse payload`);
+        throw new Error(`qbs-event ${label} returned malformed ${specificKey} payload`);
       }
-    } else if (rawInv && typeof rawInv === "object") {
-      apiResp = rawInv;
+    } else if (rawResp && typeof rawResp === "object" && !Array.isArray(rawResp)) {
+      parsedResp = rawResp as Record<string, unknown>;
     }
-    const innerStatus = typeof apiResp?.status === "number" ? apiResp.status : apiResp?.statusCode;
-    const innerErr = formatField(apiResp?.errorMessage) || formatField(apiResp?.error);
-    if (innerErr) {
-      throw new Error(`qbs-event ${path} inner error: ${innerErr.slice(0, 220)}`);
-    }
-    if (typeof innerStatus === "number" && innerStatus >= 400) {
-      const bodySnippet = formatField(apiResp?.body).slice(0, 220);
-      if (innerStatus === 401 && !refreshedOn401) {
-        refreshedOn401 = true;
-        forceRefresh = true;
-        failedAccessToken = accessToken;
-        attempt -= 1;
-        continue;
+
+    if (parsedResp) {
+      const innerErr = formatQbsErrorField(parsedResp.errorMessage) || formatQbsErrorField(parsedResp.error);
+      if (innerErr) {
+        throw new Error(
+          `qbs-event ${label} ${eventType === "invokeAgent" ? "inner " : ""}error: ${innerErr.slice(0, 220)}`,
+        );
       }
-      if ((innerStatus === 429 || innerStatus >= 500) && attempt + 1 < maxAttempts) {
-        lastErr = new Error(`qbs-event ${path} failed (inner ${innerStatus})${bodySnippet ? `: ${bodySnippet}` : ""}`);
-        const jitterMs = 750 + Math.floor(Math.random() * 750);
-        await sleepWithAbort(jitterMs * (attempt + 1), signal);
-        continue;
+      const innerStatus =
+        typeof parsedResp.status === "number"
+          ? parsedResp.status
+          : typeof parsedResp.statusCode === "number"
+            ? parsedResp.statusCode
+            : undefined;
+      if (typeof innerStatus === "number" && innerStatus >= 400) {
+        const snippet = formatQbsErrorField(parsedResp.body ?? parsedResp.message).slice(0, 220);
+        if (innerStatus === 401 && !refreshedOn401) {
+          refreshedOn401 = true;
+          forceRefresh = true;
+          failedAccessToken = accessToken;
+          attempt -= 1;
+          continue;
+        }
+        const statusTag = eventType === "invokeAgent" ? `inner ${innerStatus}` : String(innerStatus);
+        if ((innerStatus === 429 || innerStatus >= 500) && attempt + 1 < maxAttempts) {
+          lastErr = createQbsHttpError(
+            `qbs-event ${label} failed (${statusTag})${snippet ? `: ${snippet}` : ""}`,
+            innerStatus,
+          );
+          const jitterMs = 750 + Math.floor(Math.random() * 750);
+          await sleepWithAbort(jitterMs * (attempt + 1), signal);
+          continue;
+        }
+        throw createQbsHttpError(
+          `qbs-event ${label} failed (${statusTag})${snippet ? `: ${snippet}` : ""}`,
+          innerStatus,
+          innerStatus === 401 && refreshedOn401,
+        );
       }
-      const err = new Error(`qbs-event ${path} failed (inner ${innerStatus})${bodySnippet ? `: ${bodySnippet}` : ""}`);
-      if (innerStatus === 401 && refreshedOn401) {
-        (err as Error & { oauthAlreadyRefreshed?: boolean }).oauthAlreadyRefreshed = true;
+
+      if (eventType === "invokeAgent") {
+        if (typeof parsedResp.body === "string") {
+          if (!parsedResp.body.trim()) return {};
+          try {
+            return JSON.parse(parsedResp.body);
+          } catch {
+            throw new Error(`qbs-event ${label} returned malformed body payload`);
+          }
+        }
+        return parsedResp.body && typeof parsedResp.body === "object" ? parsedResp.body : {};
       }
-      throw err;
+      return parsedResp;
     }
-    if (typeof apiResp?.body === "string") {
-      if (!apiResp.body.trim()) return {};
-      try {
-        return JSON.parse(apiResp.body);
-      } catch {
-        throw new Error(`qbs-event ${path} returned malformed body payload`);
-      }
-    }
-    if (apiResp?.body && typeof apiResp.body === "object") {
-      return apiResp.body;
-    }
-    return {};
+
+    return eventType === "invokeAgent" ? {} : (eventResponse ?? envelope);
   }
-  throw lastErr ?? new Error(`qbs-event ${path} failed after retries`);
+  throw lastErr ?? new Error(`qbs-event ${label} failed after retries`);
+}
+
+export async function callOAuthQbsEvent(
+  cred: OAuthCredential,
+  path: string,
+  httpMethod: "GET" | "POST" | "DELETE",
+  bodyObj?: Record<string, unknown>,
+  proxyUrl?: string,
+  signal?: AbortSignal,
+  extraQueryParams?: Record<string, string>,
+  timeoutMs?: number,
+): Promise<unknown> {
+  const surfaceType =
+    process.platform === "win32" ? "QUICK_WORK_DESKTOP_WINDOWS" : "QUICK_WORK_DESKTOP_MAC";
+  return postRawOAuthQbsEvent(
+    cred,
+    "invokeAgent",
+    {
+      path,
+      queryParams: {
+        ...(extraQueryParams ?? {}),
+        surfaceType,
+        appVersion: QUICK_APP_VERSION,
+        _method: httpMethod,
+      },
+      body: bodyObj ?? {},
+      outpostId: deriveStableOutpostId(cred.clientId),
+      workingSessionId: crypto.randomUUID(),
+    },
+    proxyUrl,
+    signal,
+    timeoutMs,
+    path,
+  );
 }
 
 export async function fetchOAuthProfileUsage(

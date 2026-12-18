@@ -237,6 +237,7 @@ codex
 | `WEB_SEARCH_ENABLED` | `true` | 开启 AWS Quick 原生联网搜索 |
 | `SHOW_ROUTED_MODEL_IN_THINKING` | `true` | 思考块首行路由展示模式（`true` 仅思考轮显示 / `always` 全显 / `false` 关闭，管理台可热切换） |
 | `SANITIZE_CLIENT_SYSTEM_PROMPT` | `whitelist` | IDE 系统提示词策略（管理台可热切换）：`whitelist`（默认，纯聊天原样保留，仅提取 11 款重型 IDE 规则文件与工作目录降拒答）、`false`（最小改动）、`strip`（纯净模式） |
+| `TOOL_BRIDGE_MODE` | `auto` | 工具调用桥接模式（管理台可热切换）：`auto`（默认，OAuth 账号优先走原生 `putOutpost` MCP 工具通道，Web Cookie 等自动回退 XML 桥接）、`native`（仅原生 Outpost MCP）、`xml`（传统 `<tool_call>` XML 桥接） |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` | - | 全局默认出口代理（遵循含 IPv6/通配符的 `NO_PROXY`；单账号独立 HTTP/SOCKS5 代理可在管理台覆盖） |
 | `ALLOW_CLOUD_SANDBOX_TOOLS` | `false` | 默认禁用上游云端沙盒工具防止多租户跨会话越权（仅在单人私有部署有明确需求时开启） |
 | `REDACT_UPSTREAM_ACCOUNT_PII` | `true` | 默认开启按槽位动态对齐的上游账号隐私流式脱敏（防输出泄露上游账号邮箱/特征名/12 位 ID） |
@@ -281,6 +282,12 @@ flowchart LR
 - 问题反馈与功能建议欢迎提交 [GitHub Issues](https://github.com/kuk-888/aws-quick2api/issues)。
 - 交流与使用反馈欢迎加入 [Telegram 交流群](https://t.me/+-2B2GA8qESpjYWZl)。
 - 感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台。
+
+---
+
+## 致谢
+
+- 特别致谢开源项目 [**Jinxuans/AWS-Quick2API**](https://github.com/Jinxuans/AWS-Quick2API)（MIT License）在 AWS Quick 协议研究方面的公开探索（包括 `putOutpost` 虚拟设备 MCP 注册、`preload_skills` / `aqe_preload_complete` 技能预加载实验、`toolStep` 并行收集以及 `store/sessions` 结构化历史导入思路）。受其启发，`aws-quick2api` 以 TypeScript 洁净室实现并集成了全新原生 `putOutpost` MCP 工具桥接模式（通过 `TOOL_BRIDGE_MODE=auto` / `native` / `xml` 或管理台热切换），完整开源归属说明详见 [NOTICE](./NOTICE)。
 
 ---
 

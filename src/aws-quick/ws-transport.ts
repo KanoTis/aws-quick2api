@@ -185,12 +185,23 @@ function awaitWsOpenAndBufferEarly(
 export async function dialQuickWebSocket(params: {
   apiKey: string;
   workingSessionId: string;
+  overrideOutpostId?: string;
   proxyUrl?: string;
   webSocketFactory?: QuickWebSocketFactory;
   beforeDial?: () => Promise<void>;
+  onOAuthRefreshRetry?: () => void;
   signal?: AbortSignal;
 }): Promise<DialedQuickWs> {
-  const { apiKey, workingSessionId, proxyUrl, webSocketFactory, beforeDial, signal } = params;
+  const {
+    apiKey,
+    workingSessionId,
+    overrideOutpostId,
+    proxyUrl,
+    webSocketFactory,
+    beforeDial,
+    onOAuthRefreshRetry,
+    signal,
+  } = params;
   const cred = parseQuickCredential(apiKey);
   const isWeb = cred.mode === "web" && Boolean(cred.web);
   const encodeFrame: QuickFrameEncoder = isWeb ? encodeGatewayJsonFrame : encodeCloudInputFrame;
@@ -226,7 +237,7 @@ export async function dialQuickWebSocket(params: {
 
   if (cred.mode === "oauth" && cred.oauth) {
     const oauthCred = cred.oauth;
-    const outpostId = deriveStableOutpostId(oauthCred.clientId);
+    const outpostId = overrideOutpostId?.trim() || deriveStableOutpostId(oauthCred.clientId);
     let lastAttemptedAccessToken: string | undefined;
     const dialOAuthOnce = async (forceRefresh: boolean, failedAccessToken?: string) => {
       const { accessToken } = await resolveOAuthAccessToken(
@@ -273,6 +284,7 @@ export async function dialQuickWebSocket(params: {
       opened = await dialOAuthOnce(false);
     } catch (firstErr) {
       if (isWs401HandshakeError(firstErr) && !signal?.aborted) {
+        onOAuthRefreshRetry?.();
         console.warn(
           JSON.stringify({
             event: "oauth_ws_401_force_refresh_retry",

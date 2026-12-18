@@ -231,6 +231,7 @@ See [.env.example](./.env.example) for the full template. Most setups only need 
 | `WEB_SEARCH_ENABLED` | `true` | Enable AWS Quick native web search |
 | `SHOW_ROUTED_MODEL_IN_THINKING` | `true` | Thinking-block routed-model header (`true` on thinking turns / `always` / `false`; hot-toggleable) |
 | `SANITIZE_CLIENT_SYSTEM_PROMPT` | `whitelist` | IDE prompt policy (hot-toggleable): `whitelist` (default: keeps plain chat verbatim while extracting only workspace/rule files from 11 heavy IDEs), `false` (minimal), `strip` (clean) |
+| `TOOL_BRIDGE_MODE` | `auto` | Tool bridge transport mode (hot-toggleable): `auto` (default: OAuth native `putOutpost` MCP tool channel with automatic XML fallback for Web Cookie accounts), `native` (native Outpost MCP only), `xml` (legacy `<tool_call>` bridge) |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` | - | Global default outbound proxy (respects IPv6/wildcard `NO_PROXY`; per-account HTTP/SOCKS5 proxies override in Console) |
 | `ALLOW_CLOUD_SANDBOX_TOOLS` | `false` | Default-deny upstream cloud sandbox tools for multi-tenant isolation (opt-in only for single-tenant private setups) |
 | `REDACT_UPSTREAM_ACCOUNT_PII` | `true` | Per-slot dynamic streaming redaction of upstream account email / distinctive name / 12-digit ID |
@@ -276,6 +277,12 @@ flowchart LR
 - For bug reports and feature requests, open an issue on [GitHub Issues](https://github.com/kuk-888/aws-quick2api/issues).
 - Join our [Telegram Community Group](https://t.me/+-2B2GA8qESpjYWZl) for discussions and support.
 - Thanks to the [LINUX DO](https://linux.do) community for providing an open and friendly technical exchange platform.
+
+---
+
+## Acknowledgements
+
+- Special thanks to [**Jinxuans/AWS-Quick2API**](https://github.com/Jinxuans/AWS-Quick2API) (MIT License) for its public protocol research on AWS Quick — including `putOutpost` virtual-device MCP registration, `preload_skills` / `aqe_preload_complete` skill-preloading experiments, `toolStep` parallel collection, and `store/sessions` structured history import. Inspired by this research, `aws-quick2api` includes a clean-room TypeScript implementation of the native `putOutpost` MCP tool bridge mode (configurable via `TOOL_BRIDGE_MODE=auto` / `native` / `xml` or hot-toggled in the Web Console). See [NOTICE](./NOTICE) for full open-source attribution.
 
 ---
 
