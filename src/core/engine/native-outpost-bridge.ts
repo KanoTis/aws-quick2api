@@ -9,6 +9,7 @@
 import type { OAuthCredential } from "../../aws-quick/oauth-client.js";
 import {
   ensureScheduledAnchor,
+  forgetScheduledAnchor,
   normalizeScheduledAnchorThinkingEffort,
 } from "../../aws-quick/scheduled-anchor.js";
 import type { ModelSelection } from "../../aws-quick/types.js";
@@ -162,6 +163,7 @@ export async function* executeNativeOutpostBridge(
   let currentExecMode: ExecutionModeTag = isIncognito ? "incognito" : "fresh";
   let latestPreloadMs: number | undefined;
   let latestResolvedModel: string | undefined;
+  let effectiveWarmFallbackToCold = Boolean(turnOpts?.warmFallbackToCold);
 
   const emitNativeExecMeta = (extra?: Partial<{ flushEarlyReady: boolean; resolvedModel: string; preloadMs: number }>) => {
     if (extra?.preloadMs !== undefined) latestPreloadMs = extra.preloadMs;
@@ -174,7 +176,7 @@ export async function* executeNativeOutpostBridge(
         agentMode: selection.agentMode,
         thinkingEffort: reportedThinkingEffort,
         effectiveSystemPromptChars: nativePromptOut.effectiveSystemPromptChars,
-        warmFallbackToCold: turnOpts?.warmFallbackToCold,
+        warmFallbackToCold: effectiveWarmFallbackToCold || undefined,
         normalizedChatAgentId,
         toolBridge: "native_outpost",
       }),
@@ -184,46 +186,72 @@ export async function* executeNativeOutpostBridge(
     });
   };
 
-  yield* runNativeOutpostTurn({
-    apiKey,
-    slotId,
-    proxyUrl,
-    turn,
-    selection,
-    effectiveCustomPrompt: nativePromptOut.customPrompt,
-    fallbackPromptText: turnOpts?.overridePromptText || turn.fullTranscriptText,
-    structuredHistory: turn.structuredHistory,
-    chatAgentId: normalizedChatAgentId,
-    taskLaneAnchorId,
-    allowTaskStreamScope: Boolean(taskLaneAnchorId),
-    isIncognito,
-    allowCloudSandboxTools: Boolean(config.allowCloudSandboxTools),
-    redactUpstreamAccountPii: config.redactUpstreamAccountPii !== false,
-    upstreamAccountIdentity,
-    onConnectedIdentity,
-    showRoutedModelInThinking: keyPool ? keyPool.getSettings().showRoutedModelInThinking : showRoutedModelInThinking,
-    observedModelHint,
-    onResolvedModel: (modelId) => {
-      onResolvedModel(modelId);
-      emitNativeExecMeta({ resolvedModel: modelId });
-    },
-    onPreloadComplete: (preloadMs) => emitNativeExecMeta({ preloadMs }),
-    onDispatched: () => emitNativeExecMeta({ flushEarlyReady: true }),
-    onExecMode: (mode) => {
-      currentExecMode = mode;
-      emitNativeExecMeta({ flushEarlyReady: false });
-    },
-    onRecoveryEvent: turnOpts?.onRecoveryEvent,
-    singleToolOnly,
-    webSearchEnabled: Boolean(turn.nativeSdkTools?.includes("webSearch")),
-    runMaxTimeoutMs: config.runMaxTimeoutMs,
-    runIdleTimeoutMs: config.runIdleTimeoutMs,
-    uploadTimeoutMs: config.uploadTimeoutMs,
-    attachmentDlpDeadlineMs: config.attachmentDlpDeadlineMs,
-    sessionPool: nativeOutpostPool,
-    warmPool,
-    usageTracker,
-    webSocketFactory,
-    outpostApiOverrides,
-  });
+  const forceWebSearchWithClientTools =
+    process.env.WEB_SEARCH_WITH_CLIENT_TOOLS?.trim().toLowerCase() === "true" &&
+    process.env.WEB_SEARCH_ENABLED !== "false";
+  const effectiveWebSearchEnabled = Boolean(
+    turn.nativeSdkTools?.includes("webSearch") ||
+      turn.nativeSdkTools?.includes("webFetch") ||
+      forceWebSearchWithClientTools,
+  );
+
+  try {
+    yield* runNativeOutpostTurn({
+      apiKey,
+      slotId,
+      proxyUrl,
+      turn,
+      selection,
+      effectiveCustomPrompt: nativePromptOut.customPrompt,
+      fallbackPromptText: turnOpts?.overridePromptText || turn.fullTranscriptText,
+      structuredHistory: turn.structuredHistory,
+      chatAgentId: normalizedChatAgentId,
+      taskLaneAnchorId,
+      allowTaskStreamScope: Boolean(taskLaneAnchorId),
+      isIncognito,
+      allowCloudSandboxTools: Boolean(config.allowCloudSandboxTools),
+      redactUpstreamAccountPii: config.redactUpstreamAccountPii !== false,
+      upstreamAccountIdentity,
+      onConnectedIdentity,
+      showRoutedModelInThinking: keyPool ? keyPool.getSettings().showRoutedModelInThinking : showRoutedModelInThinking,
+      observedModelHint,
+      onResolvedModel: (modelId) => {
+        onResolvedModel(modelId);
+        emitNativeExecMeta({ resolvedModel: modelId });
+      },
+      onPreloadComplete: (preloadMs) => emitNativeExecMeta({ preloadMs }),
+      onDispatched: () => emitNativeExecMeta({ flushEarlyReady: true }),
+      onExecMode: (mode) => {
+        currentExecMode = mode;
+        emitNativeExecMeta({ flushEarlyReady: false });
+      },
+      onRecoveryEvent: turnOpts?.onRecoveryEvent,
+      onOobArchiveUsed: turnOpts?.onOobArchiveUsed,
+      onWarmFallbackToCold: () => {
+        effectiveWarmFallbackToCold = true;
+        emitNativeExecMeta({ flushEarlyReady: false });
+      },
+      forceColdReplay: turnOpts?.forceColdReplay,
+      forceOobArchive: turnOpts?.forceOobArchive,
+      isHijackRetry: turnOpts?.isHijackRetry,
+      suppressRoutedHeader: turnOpts?.suppressRoutedHeader,
+      prependThinkingRetrySeparator: turnOpts?.prependThinkingRetrySeparator,
+      singleToolOnly,
+      webSearchEnabled: effectiveWebSearchEnabled,
+      runMaxTimeoutMs: config.runMaxTimeoutMs,
+      runIdleTimeoutMs: config.runIdleTimeoutMs,
+      uploadTimeoutMs: config.uploadTimeoutMs,
+      attachmentDlpDeadlineMs: config.attachmentDlpDeadlineMs,
+      sessionPool: nativeOutpostPool,
+      warmPool,
+      usageTracker,
+      webSocketFactory,
+      outpostApiOverrides,
+    });
+  } catch (err) {
+    if (taskLaneAnchorId && err instanceof Error && /no longer exists/i.test(err.message)) {
+      forgetScheduledAnchor(oauthCred);
+    }
+    throw err;
+  }
 }

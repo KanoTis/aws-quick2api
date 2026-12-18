@@ -74,6 +74,7 @@ import {
 } from "./turn-stream-runner.js";
 import { isValidRealEmail } from "../utils/hash.js";
 import {
+  GatewayError,
   parseToolBridgeMode,
   type GatewayConfig,
   type GatewayStreamEvent,
@@ -379,7 +380,7 @@ export class QuickExecutionEngine {
     if (!opts?.keepStandby) {
       this.slotConnectedIdentities.clear();
     }
-    void this.nativeOutpostPool.disposeAll();
+    this.nativeOutpostPool.invalidateAll();
     const invalidated = this.warmPool.invalidateAll(opts);
     const standbyKeyPool = this.standbyPrewarmer.getKeyPool();
     if (!opts?.keepStandby && standbyKeyPool) {
@@ -397,15 +398,25 @@ export class QuickExecutionEngine {
     this.standbyPrewarmer.startMaintenance(keyPool);
     if (!this.webSocketFactory && !this.outpostJanitor) {
       this.outpostJanitor = new OutpostJanitor({
-        getAccounts: () =>
-          keyPool
+        getAccounts: () => {
+          const snapBySlot = new Map(keyPool.statusSnapshot().map((s) => [s.slotId, s]));
+          return keyPool
             .allManagedKeys()
-            .filter((k) => k.enabled)
+            .filter((k) => {
+              if (!k.enabled) return false;
+              if (parseQuickCredential(k.rawKey).mode !== "oauth") return false;
+              const snap = snapBySlot.get(k.slotId);
+              if (snap && (snap.authFailureCategory !== undefined || snap.autoDisabledKind === "auth")) {
+                return false;
+              }
+              return true;
+            })
             .map((k) => ({
               slotId: k.slotId,
               apiKey: k.rawKey,
               proxyUrl: keyPool.proxyUrlForKey(k.rawKey),
-            })),
+            }));
+        },
       });
       this.outpostJanitor.start();
     }
@@ -614,6 +625,13 @@ export class QuickExecutionEngine {
     const effectiveToolBridgeMode = parseToolBridgeMode(
       keyPool ? keyPool.getSettings().toolBridgeMode : this.config.toolBridgeMode,
     );
+    if (hasActiveClientTools && effectiveToolBridgeMode === "native" && !isOAuthAccount) {
+      throw new GatewayError(
+        "TOOL_BRIDGE_MODE=native requires an AWS Quick OAuth credential (non-OAuth credentials cannot use native Outpost MCP).",
+        400,
+        "native_tools_unsupported",
+      );
+    }
     const canUseNativeOutpost =
       hasActiveClientTools &&
       isOAuthAccount &&

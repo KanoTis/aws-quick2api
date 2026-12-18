@@ -135,6 +135,10 @@ export async function* tapStreamWithLedger(
         : {}),
       ...(trace && trace.toolCount > 0 ? { toolCount: trace.toolCount } : {}),
       ...(trace && trace.emittedToolCallsCount > 0 ? { emittedToolCallsCount: trace.emittedToolCallsCount } : {}),
+      ...(trace?.toolBridge ? { toolBridge: trace.toolBridge } : {}),
+      ...(typeof trace?.preloadMs === "number" && Number.isFinite(trace.preloadMs)
+        ? { preloadMs: trace.preloadMs }
+        : {}),
       ...(trace?.hasThinking ? { hasThinking: true } : {}),
       ...(trace?.thinkingEffort && trace.thinkingEffort !== "off" ? { thinkingEffort: trace.thinkingEffort } : {}),
       ...(trace && trace.outputChars > 0 ? { outputChars: trace.outputChars } : {}),

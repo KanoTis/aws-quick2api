@@ -59,6 +59,8 @@ export interface LedgerRecord {
   contextPercent?: number;
   toolCount?: number;
   emittedToolCallsCount?: number;
+  toolBridge?: "native_outpost" | "xml";
+  preloadMs?: number;
   hasThinking?: boolean;
   thinkingEffort?: string;
   outputChars?: number;
@@ -108,10 +110,16 @@ export class UsageLedger {
 
   record(r: LedgerRecord): void {
     const routedModel = r.routedModel ? String(r.routedModel).replace(/^us\.anthropic\./, "").trim() : undefined;
+    const toolBridge = r.toolBridge === "native_outpost" || r.toolBridge === "xml" ? r.toolBridge : undefined;
+    const preloadMs =
+      typeof r.preloadMs === "number" && Number.isFinite(r.preloadMs) && r.preloadMs >= 0 ? r.preloadMs : undefined;
+    const { toolBridge: _tb, preloadMs: _pm, ...rest } = r;
     const rec: LedgerRecord = {
-      ...r,
+      ...rest,
       model: r.model || UNKNOWN,
       ...(routedModel ? { routedModel } : {}),
+      ...(toolBridge ? { toolBridge } : {}),
+      ...(preloadMs !== undefined ? { preloadMs } : {}),
       key: r.key || UNKNOWN,
       ip: this.recordIp ? r.ip || UNKNOWN : UNKNOWN,
       account: r.account || UNKNOWN
@@ -350,8 +358,14 @@ export class UsageLedger {
       this.recent = (data.recent ?? []).slice(0, RECENT_LIMIT).map((r) => {
         const rawIp = r.ip || UNKNOWN;
         if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
+        const toolBridge = r.toolBridge === "native_outpost" || r.toolBridge === "xml" ? r.toolBridge : undefined;
+        const preloadMs =
+          typeof r.preloadMs === "number" && Number.isFinite(r.preloadMs) && r.preloadMs >= 0 ? r.preloadMs : undefined;
+        const { toolBridge: _tb, preloadMs: _pm, ...rest } = r;
         return {
-          ...r,
+          ...rest,
+          ...(toolBridge ? { toolBridge } : {}),
+          ...(preloadMs !== undefined ? { preloadMs } : {}),
           ip: this.recordIp ? rawIp : UNKNOWN,
         };
       });

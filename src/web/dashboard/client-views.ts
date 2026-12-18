@@ -86,11 +86,12 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         if (kw) {
           const conv = String((r.fingerprint && r.fingerprint.conversation) || "").toLowerCase();
           const routed = String((r.metrics && r.metrics.resolvedModel) || "");
+          const bridgeKw = (r.toolBridge || "") + (r.toolBridge === "native_outpost" ? " outpost" : "");
           const hay = (
             (r.id || "") + " " + (r.requestedModel || "") + " " + routed + " " + (r.protocol || "") + " " +
             (r.accountLabel || "") + " " + (r.accountGroup || "") + " " + (r.maskedKey || "") + " " +
             (r.clientKeyName || "") + " " + (r.clientIp || "") + " " + (r.client || "") + " " +
-            (r.userAgent || "") + " " + (r.errorMessage || "") + (conv ? (" " + conv + " #" + conv) : "")
+            (r.userAgent || "") + " " + (r.errorMessage || "") + " " + bridgeKw + (conv ? (" " + conv + " #" + conv) : "")
           ).toLowerCase();
           if (!hay.includes(kw)) return false;
         }
@@ -117,7 +118,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           (r.ttftMs || 0) + ":" + (r.outputChars || 0) + ":" + (r.emittedToolCallsCount || 0) + ":" +
           (r.hasThinking ? 1 : 0) + ":" + (r.accountFailoverCount || 0) + ":" +
           (Array.isArray(r.recoveryEvents) ? r.recoveryEvents.length : 0) + ":" +
-          (m.resolvedModel || "") + ":" + (m.totalTokens || 0)
+          (m.resolvedModel || "") + ":" + (m.totalTokens || 0) + ":" +
+          (r.toolBridge || "") + ":" + (r.preloadMs ?? "")
         );
       }
       const sig = sigParts.join("|");
@@ -150,10 +152,12 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           usedProxy: Boolean(r.usedProxy),
           accountGroup: r.accountGroup,
           accountFailoverCount: Number(r.accountFailoverCount || 0),
-          contextWindow: Number(m.contextWindow || 0),
-          contextPercent: typeof m.contextPercent === "number" ? m.contextPercent : null,
+          contextWindow: Number(m.contextWindow || r.contextWindow || r.contextWindowTokens || 0),
+          contextPercent: typeof m.contextPercent === "number" ? m.contextPercent : (typeof r.contextPercent === "number" ? r.contextPercent : null),
           emittedToolCallsCount: Number(r.emittedToolCallsCount || 0),
           toolCount: Number(r.toolCount || 0),
+          toolBridge: r.toolBridge || "",
+          preloadMs: r.preloadMs ?? null,
           hasThinking: Boolean(r.hasThinking),
           thinkingEffort: r.thinkingEffort,
           warmFallbackToCold: Boolean(r.warmFallbackToCold),
@@ -267,7 +271,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           "Timing: TTFT " + (d.ttftMs != null ? (d.ttftMs / 1000).toFixed(2) + "s" : "—") + " / Total " + (d.durationMs != null ? (d.durationMs / 1000).toFixed(2) + "s" : "—"),
           "Tokens: in=" + (m.inputTokens || 0) + " cache_read=" + (m.cacheReadTokens || 0) + " cache_write=" + (m.cacheWriteTokens || 0) + " out=" + (m.outputTokens || 0) + " reasoning=" + (m.reasoningTokens || 0),
           "Account: " + (d.accountLabel || d.maskedKey || "—") + " | Mode: " + (d.execMode || "—") + " | Client: " + (d.client || "—") + " (" + (d.clientKeyName || "—") + ")",
-          ...(d.toolBridge ? ["ToolBridge: " + d.toolBridge + (typeof d.preloadMs === "number" && Number.isFinite(d.preloadMs) ? (" (" + Math.round(d.preloadMs) + "ms)") : "")] : []),
+          ...(d.toolBridge ? ["ToolBridge: " + d.toolBridge + (typeof d.preloadMs === "number" && Number.isFinite(d.preloadMs) && d.preloadMs >= 0 ? (" (" + Math.round(d.preloadMs) + "ms)") : "")] : []),
           ...(Array.isArray(d.recoveryEvents) && d.recoveryEvents.length ? ["Recoveries: " + d.recoveryEvents.join(", ")] : []),
           ...(d.errorMessage ? ["Error: " + d.errorMessage] : []),
         ];
@@ -363,7 +367,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         oauth_refresh_retry: tr('OAuth 过期原地刷新重试', 'OAuth 401 refresh retry'),
         conn_limit_retry: tr('单号并发上限清连重试', 'Conn-limit eviction retry'),
         single_slot_transient_retry: tr('单号瞬断自愈重试', 'Single-slot transient retry'),
-        skill_preload_retry: tr('技能预加载重试', 'Skill Preload Retry'),
+        skill_preload_retry: tr('技能预加载重试', 'Skill preload retry'),
       };
       const fallbackEvents = [];
       if (d.warmFallbackToCold) fallbackEvents.push(tr('热会话失效回退冷重放', 'Warm thread fell back to cold replay'));
@@ -423,7 +427,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
             const pillCls = isNative ? 'pill pill-blue' : 'pill';
             return row(
               esc(tr('工具桥接通道', 'Tool Bridge')),
-              '<span class="' + pillCls + '" style="display:inline-flex;width:fit-content;align-self:flex-start;margin-top:2px;">' + esc(bridgeLabel) + '</span>'
+              '<span class="' + pillCls + '" style="display:inline-flex;width:fit-content;margin-top:2px;">' + esc(bridgeLabel) + '</span>'
             );
           })()
         : '';

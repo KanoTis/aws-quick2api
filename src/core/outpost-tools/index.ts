@@ -8,6 +8,7 @@ export {
   deriveOutpostDeviceName,
   MAX_NATIVE_OUTPOST_TOOLS,
   MAX_OUTPOST_TOOL_DESCRIPTION_CHARS,
+  MAX_ROUTING_OVERFLOW_NOTES_BYTES,
   NATIVE_CLIENT_CONNECTOR_NAME,
   NATIVE_PRELOAD_SKILLS,
   NativeOutpostToolRegistry,
@@ -18,8 +19,10 @@ export {
 
 export {
   extractOffloadSessionId,
+  extractQuickworkMetadata,
   NativeToolStepTracker,
   PreloadSkillWatcher,
+  type ExtractedQuickworkMetadata,
   type PreloadSkillStatus,
 } from "./tool-step-tracker.js";
 

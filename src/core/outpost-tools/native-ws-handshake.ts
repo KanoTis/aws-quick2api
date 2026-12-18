@@ -28,7 +28,16 @@ import {
   extractConnectedUserIdentity,
   sendSessionConnectHandshake,
 } from "../engine/engine-helpers.js";
-import { appendWsRecvBuf, clampSurrogateEnd, sliceUtf8ByBytes } from "../media-utils.js";
+import {
+  appendWsRecvBuf,
+  clampSurrogateEnd,
+  extForImageMime,
+  mapAttachmentUploadError,
+  MAX_INLINE_IMAGES,
+  prepareHighResImageForOutOfBand,
+  resolveRawImagePayloads,
+  sliceUtf8ByBytes,
+} from "../media-utils.js";
 import type { UpstreamAccountIdentity } from "../stream/account-pii-redactor.js";
 import {
   buildEventStreamDecodeError,
@@ -41,6 +50,16 @@ import type { NativeOutpostSessionPool } from "./outpost-session-pool.js";
 
 const EMPTY_BUF = Buffer.alloc(0);
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+export const noopWsErrorListener = () => {};
+
+function safeCloseHandshakeWs(ws: WebSocket): void {
+  if (!ws.listeners("error").includes(noopWsErrorListener)) {
+    ws.on("error", noopWsErrorListener);
+  }
+  try {
+    ws.close();
+  } catch {}
+}
 
 /** Maximum UTF-8 byte budget for a single outbound `tool_result` frame (1 MiB ceiling with margin). */
 export const MAX_TOOL_RESULT_FRAME_BYTES = 1_048_576;
@@ -171,51 +190,68 @@ export async function dialAndHandshakeNativeWs(params: {
     }
   }
 
-  const earlyFrames = dialed.consumeEarlyFrames?.() ?? [];
-  sendSessionConnectHandshake(dialed, isIncognito);
-  const { connectedIdentity, remainingFrames } = await awaitNativeConnectedFrame({
-    ws: dialed.ws,
-    earlyFrames,
-    signal,
-  });
-  return { dialed, connectedIdentity, remainingFrames };
+  try {
+    const earlyFrames = dialed.consumeEarlyFrames?.() ?? [];
+    sendSessionConnectHandshake(dialed, isIncognito);
+    const { connectedIdentity, remainingFrames } = await awaitNativeConnectedFrame({
+      ws: dialed.ws,
+      earlyFrames,
+      signal,
+    });
+    return { dialed, connectedIdentity, remainingFrames };
+  } catch (err) {
+    safeCloseHandshakeWs(dialed.ws);
+    throw err;
+  }
 }
 
-function awaitNativeConnectedFrame(params: {
+export function awaitNativeConnectedFrame(params: {
   ws: WebSocket;
   earlyFrames: Buffer[];
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{ connectedIdentity?: UpstreamAccountIdentity; remainingFrames: Buffer[] }> {
-  const { ws, earlyFrames, signal } = params;
+  const { ws, earlyFrames, signal, timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS } = params;
   return new Promise((resolve, reject) => {
     let settled = false;
     let recvBuf = EMPTY_BUF;
     const chunked = new ChunkedFrameAssembler();
     const trailingRaw: Buffer[] = [];
 
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
+    const detachAll = (attachNoopBeforeDetachError: boolean) => {
       clearTimeout(timer);
       ws.off("message", onMessage);
+      if (attachNoopBeforeDetachError && !ws.listeners("error").includes(noopWsErrorListener)) {
+        ws.on("error", noopWsErrorListener);
+      }
       ws.off("error", onError);
       ws.off("close", onClose);
       signal?.removeEventListener("abort", onAbort);
       chunked.clear();
-      fn();
+    };
+
+    const finishResolve = (val: { connectedIdentity?: UpstreamAccountIdentity; remainingFrames: Buffer[] }) => {
+      if (settled) return;
+      settled = true;
+      detachAll(false);
+      resolve(val);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      detachAll(true);
+      safeCloseHandshakeWs(ws);
+      reject(err);
     };
 
     const timer = setTimeout(() => {
-      finish(() =>
-        reject(new GatewayError("Timed out waiting for AWS Quick native outpost connected handshake.", 504, "timeout_error")),
-      );
-    }, DEFAULT_HANDSHAKE_TIMEOUT_MS);
+      finishReject(new GatewayError("Timed out waiting for AWS Quick native outpost connected handshake.", 504, "timeout_error"));
+    }, timeoutMs);
     timer.unref?.();
 
     const onAbort = () => {
-      finish(() =>
-        reject(new GatewayError("Client disconnected during AWS Quick native outpost handshake.", 499, "client_aborted")),
-      );
+      finishReject(new GatewayError("Client disconnected during AWS Quick native outpost handshake.", 499, "client_aborted"));
     };
     if (signal?.aborted) {
       onAbort();
@@ -223,54 +259,73 @@ function awaitNativeConnectedFrame(params: {
     }
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    const onError = (err: Error) => finish(() => reject(err));
-    const onClose = (code: number, reason: Buffer) => finish(() => reject(buildWsCloseError(code, reason)));
+    const onError = (err: Error) => finishReject(err);
+    const onClose = (code: number, reason: Buffer) => finishReject(buildWsCloseError(code, reason));
 
     const processBuffer = (chunk: Buffer) => {
       if (settled) {
         trailingRaw.push(chunk);
         return;
       }
-      let messages: EventStreamMessage[];
       try {
         recvBuf = appendWsRecvBuf(recvBuf, chunk);
-        const drained = drainEventStream(recvBuf, 0);
-        if (drained.consumed > 0) {
-          recvBuf = drained.consumed >= recvBuf.length ? EMPTY_BUF : recvBuf.subarray(drained.consumed);
-        }
-        messages = drained.messages;
       } catch (err) {
-        finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+        finishReject(err instanceof Error ? err : new Error(String(err)));
         return;
       }
 
-      for (const msg of messages) {
-        let decoded: DecodedGatewayFrame | null;
-        try {
-          decoded = decodeCloudOutputFrame(msg);
-        } catch {
-          continue;
-        }
-        if (!decoded) continue;
-        if (decoded.type === "error") {
-          finish(() => reject(buildEventStreamDecodeError(decoded.code, decoded.message)));
-          return;
-        }
-        const ev = chunked.push(decoded.data);
-        if (!ev) continue;
-        const evType = String(ev.type || "").toLowerCase();
-        const payload = (ev.payload && typeof ev.payload === "object" ? ev.payload : {}) as Record<string, unknown>;
-        if (evType === "connected" || evType === "session_established") {
-          const connectedIdentity = extractConnectedUserIdentity(payload);
-          const leftover = recvBuf.length > 0 ? [Buffer.from(recvBuf), ...trailingRaw] : trailingRaw;
-          finish(() => resolve({ connectedIdentity, remainingFrames: leftover }));
-          return;
-        }
-        if (evType === "error") {
-          finish(() =>
-            reject(buildUpstreamFrameError({ evTypeRaw: String(ev.type || ""), evType, payload, agentMode: "smart" })),
+      // Slice one complete EventStream frame at a time so any coalesced frames following
+      // `session_established` (such as `connected` carrying `userEmail`) remain intact in `recvBuf`!
+      while (recvBuf.length >= 12) {
+        const totalLen = recvBuf.readUInt32BE(0);
+        const headersLen = recvBuf.readUInt32BE(4);
+        if (totalLen < 16 || totalLen > 16 * 1024 * 1024 || headersLen > totalLen - 16) {
+          finishReject(
+            new Error(`Invalid EventStream frame dimensions (totalLen=${totalLen}, headersLen=${headersLen})`),
           );
           return;
+        }
+        if (recvBuf.length < totalLen) {
+          break;
+        }
+
+        const singleFrame = recvBuf.subarray(0, totalLen);
+        recvBuf = recvBuf.length === totalLen ? EMPTY_BUF : recvBuf.subarray(totalLen);
+
+        let messages: EventStreamMessage[];
+        try {
+          messages = drainEventStream(singleFrame, 0).messages;
+        } catch (err) {
+          finishReject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+
+        for (const msg of messages) {
+          let decoded: DecodedGatewayFrame | null;
+          try {
+            decoded = decodeCloudOutputFrame(msg);
+          } catch {
+            continue;
+          }
+          if (!decoded) continue;
+          if (decoded.type === "error") {
+            finishReject(buildEventStreamDecodeError(decoded.code, decoded.message));
+            return;
+          }
+          const ev = chunked.push(decoded.data);
+          if (!ev) continue;
+          const evType = String(ev.type || "").toLowerCase();
+          const payload = (ev.payload && typeof ev.payload === "object" ? ev.payload : {}) as Record<string, unknown>;
+          if (evType === "connected" || evType === "session_established") {
+            const connectedIdentity = extractConnectedUserIdentity(payload);
+            const leftover = recvBuf.length > 0 ? [Buffer.from(recvBuf), ...trailingRaw] : [...trailingRaw];
+            finishResolve({ connectedIdentity, remainingFrames: leftover });
+            return;
+          }
+          if (evType === "error") {
+            finishReject(buildUpstreamFrameError({ evTypeRaw: String(ev.type || ""), evType, payload, agentMode: "smart" }));
+            return;
+          }
         }
       }
     };
@@ -285,17 +340,22 @@ function awaitNativeConnectedFrame(params: {
     ws.once("close", onClose);
 
     if (earlyFrames.length > 0) {
-      queueMicrotask(() => {
-        for (const frame of earlyFrames) {
-          if (settled) break;
-          processBuffer(frame);
-        }
-      });
+      const mergedEarly = earlyFrames.length === 1 ? earlyFrames[0]! : Buffer.concat(earlyFrames);
+      processBuffer(mergedEarly);
     }
   });
 }
 
-/** Uploads inline base64 images (from `tool_result` or fresh turn) to AWS Quick OAuth S3 attachment storage. */
+/**
+ * Uploads turn or `tool_result` images (inline base64, `data:` URIs, external `http(s)://` URLs,
+ * and `image/webp` / `image/gif` transcoded cleanly via sharp to JPEG/PNG) to AWS Quick OAuth S3
+ * attachment storage.
+ *
+ * When `strict === true` (user message / trailing user images), validation or upload failures throw
+ * a mapped `GatewayError` so Path 1 -> Path 2 fallback or pool failover engages cleanly.
+ * When `strict === false` (default, `tool_result` images), per-image errors degrade gracefully to
+ * fallback notes so a single bad tool screenshot does not discard text tool output.
+ */
 export async function uploadNativeTurnImages(params: {
   images: readonly NormalizedImage[];
   oauthCred: OAuthCredential;
@@ -305,27 +365,60 @@ export async function uploadNativeTurnImages(params: {
   uploadTimeoutMs?: number;
   attachmentDlpDeadlineMs?: number;
   uploadFn: typeof uploadOAuthBinaryAttachment;
+  filenamePrefix?: string;
+  strict?: boolean;
 }): Promise<{ attachments: QuickFileAttachment[]; fallbackNotes: string[] }> {
   const attachments: QuickFileAttachment[] = [];
   const fallbackNotes: string[] = [];
+  const prefix = params.filenamePrefix || "tool_result_img";
+  const slicedImages =
+    params.images.length > MAX_INLINE_IMAGES ? params.images.slice(-MAX_INLINE_IMAGES) : params.images;
 
-  for (let i = 0; i < params.images.length; i += 1) {
-    const img = params.images[i]!;
-    if (!("data" in img) || !img.data) {
-      fallbackNotes.push(`[tool image ${i + 1}: external URL omitted]`);
-      continue;
-    }
+  if (params.strict) {
     try {
-      const buf = Buffer.from(img.data, "base64");
-      if (buf.byteLength === 0) continue;
-      const mimeType = img.mimeType || "image/png";
-      const ext = mimeType.includes("jpeg") || mimeType.includes("jpg") ? "jpg" : "png";
+      const resolved = await resolveRawImagePayloads(slicedImages, params.signal);
+      for (let i = 0; i < resolved.length; i += 1) {
+        const raw = resolved[i]!;
+        const prepared = await prepareHighResImageForOutOfBand(raw.buf, raw.mimeType);
+        const ext = extForImageMime(prepared.mimeType);
+        const uploaded = await params.uploadFn(
+          params.oauthCred,
+          params.threadId,
+          `${prefix}_${String(i + 1).padStart(3, "0")}.${ext}`,
+          prepared.buf,
+          prepared.mimeType,
+          params.proxyUrl,
+          params.signal,
+          {
+            ...(params.uploadTimeoutMs !== undefined ? { uploadTimeoutMs: params.uploadTimeoutMs } : {}),
+            ...(params.attachmentDlpDeadlineMs !== undefined ? { dlpDeadlineMs: params.attachmentDlpDeadlineMs } : {}),
+          },
+        );
+        attachments.push(uploaded);
+      }
+      return { attachments, fallbackNotes };
+    } catch (err) {
+      throw mapAttachmentUploadError(err, "Failed to upload image attachment(s) to AWS Quick", params.signal);
+    }
+  }
+
+  for (let i = 0; i < slicedImages.length; i += 1) {
+    if (params.signal?.aborted) {
+      throw new GatewayError("Request aborted by client.", 499, "client_aborted");
+    }
+    const img = slicedImages[i]!;
+    try {
+      const resolved = await resolveRawImagePayloads([img], params.signal);
+      const raw = resolved[0];
+      if (!raw || raw.buf.byteLength === 0) continue;
+      const prepared = await prepareHighResImageForOutOfBand(raw.buf, raw.mimeType);
+      const ext = extForImageMime(prepared.mimeType);
       const uploaded = await params.uploadFn(
         params.oauthCred,
         params.threadId,
-        `tool_result_img_${i + 1}.${ext}`,
-        buf,
-        mimeType,
+        `${prefix}_${i + 1}.${ext}`,
+        prepared.buf,
+        prepared.mimeType,
         params.proxyUrl,
         params.signal,
         {
@@ -334,7 +427,13 @@ export async function uploadNativeTurnImages(params: {
         },
       );
       attachments.push(uploaded);
-    } catch {
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw new GatewayError("Request aborted by client.", 499, "client_aborted");
+      }
+      if (err instanceof GatewayError && err.code === "ssrf_blocked") {
+        throw err;
+      }
       fallbackNotes.push(`[tool image ${i + 1}: upload unavailable]`);
     }
   }

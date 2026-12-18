@@ -21,6 +21,7 @@ import {
 import { cacheOAuthUserIdentity } from "../../aws-quick/oauth-token-store.js";
 import type { TurnRecoveryEventTag } from "../../services/request-logger.js";
 import type { ExecutionModeTag, UsageTracker } from "../../services/usage-tracker.js";
+import { extendHashWithAssistantTurn } from "../../utils/hash.js";
 import { extractConnectedUserIdentity } from "../engine/engine-helpers.js";
 import { appendWsRecvBuf, type QuickAttachment } from "../media-utils.js";
 import { StopSequenceMatcher } from "../stop-sequence-matcher.js";
@@ -54,13 +55,15 @@ import {
 } from "../types.js";
 import { StreamingUiTagSanitizer } from "../ui-tag-sanitizer.js";
 import {
+  isPseudo200ContentFilterPrefix,
   isPseudo200ContentFilterText,
+  isPseudo200UsageLimitPrefix,
   isPseudo200UsageLimitText,
 } from "../upstream-errors.js";
 import type { NativeOutpostSession, NativeOutpostSessionPool } from "./outpost-session-pool.js";
 import { NATIVE_CLIENT_CONNECTOR_NAME, type NativeOutpostToolRegistry } from "./tool-registry.js";
 import {
-  extractOffloadSessionId,
+  extractQuickworkMetadata,
   NativeToolStepTracker,
   PreloadSkillWatcher,
 } from "./tool-step-tracker.js";
@@ -81,6 +84,7 @@ const RETRYABLE_NATIVE_UI_REACTION_TOOLS: ReadonlySet<string> = new Set([
 const DEFAULT_RUN_MAX_TIMEOUT_MS = 120_000;
 const STREAM_PING_INTERVAL_MS = 25_000;
 const MAX_EMPTY_CONTINUATIONS = 4;
+const NATIVE_LEAD_BUFFER_MAX_CHARS = 240;
 
 export class PreloadSkillRetrySignal extends Error {
   constructor(message: string) {
@@ -115,6 +119,9 @@ export interface NativeStreamLoopParams {
   observedModelHint?: string;
   onResolvedModel?: (modelId: string) => void;
   onRecoveryEvent?: (tag: TurnRecoveryEventTag) => void;
+  isHijackRetry?: boolean;
+  suppressRoutedHeader?: boolean;
+  prependThinkingRetrySeparator?: boolean;
   singleToolOnly: boolean;
   webSearchEnabled: boolean;
   runMaxTimeoutMs: number;
@@ -156,6 +163,9 @@ export async function* runNativeStreamLoop(
     observedModelHint,
     onResolvedModel,
     onRecoveryEvent,
+    isHijackRetry = false,
+    suppressRoutedHeader = false,
+    prependThinkingRetrySeparator = false,
     singleToolOnly,
     webSearchEnabled,
     runMaxTimeoutMs,
@@ -184,7 +194,7 @@ export async function* runNativeStreamLoop(
     selection,
     routedThinkingMode,
     isInternalHelperCall: false,
-    prependThinkingRetrySeparator: false,
+    prependThinkingRetrySeparator,
   });
   const cloudToolGuard = new CloudToolGuard({
     allowCloudSandboxTools,
@@ -218,10 +228,15 @@ export async function* runNativeStreamLoop(
   let recvBuf = EMPTY_BUF;
   const chunked = new ChunkedFrameAssembler();
   let hasEmittedText = false;
+  let hasEmittedClientTextOrTool = false;
   let hasYieldedAnyOutput = false;
   let assistantOutputText = "";
+  let leadTextBuf = "";
+  let leadTextChecked = false;
+  let skippedExtraToolForSingleOnly = false;
   let resolvedModelId: string | undefined;
-  let emittedRoutedHeader = false;
+  let emittedRoutedHeader = Boolean(suppressRoutedHeader);
+  let emittedRoutedHeaderToClient = false;
   let sawRealThinking = false;
   let usageRecorded = false;
   let consecutiveEmptyContinuations = 0;
@@ -316,6 +331,7 @@ export async function* runNativeStreamLoop(
     if (routedThinkingMode === "false") return;
     if (routedThinkingMode === "true" && !hasRealThinkingDelta && !sawRealThinking) return;
     emittedRoutedHeader = true;
+    emittedRoutedHeaderToClient = true;
     hasYieldedAnyOutput = true;
     push({
       type: "thinking",
@@ -347,10 +363,18 @@ export async function* runNativeStreamLoop(
     } catch {}
   };
 
+  const classifyPseudo200QuotaOrFilter = (text: string): "quota" | "content_filter" | null => {
+    if (!text) return null;
+    if (isPseudo200UsageLimitText(text)) return "quota";
+    if (isPseudo200ContentFilterText(text)) return "content_filter";
+    return null;
+  };
+
   const emitRawTextChunk = (chunk: string): boolean => {
     if (!chunk || ended) return ended;
     if (!stopMatcher) {
       hasEmittedText = true;
+      hasEmittedClientTextOrTool = true;
       hasYieldedAnyOutput = true;
       assistantOutputText += chunk;
       push({ type: "text", text: chunk });
@@ -359,6 +383,7 @@ export async function* runNativeStreamLoop(
     const res = stopMatcher.feed(chunk);
     if (res.emit) {
       hasEmittedText = true;
+      hasEmittedClientTextOrTool = true;
       hasYieldedAnyOutput = true;
       assistantOutputText += res.emit;
       push({ type: "text", text: res.emit });
@@ -370,6 +395,43 @@ export async function* runNativeStreamLoop(
     return false;
   };
 
+  const flushLeadBufferToClient = (): boolean => {
+    if (ended) return true;
+    leadTextChecked = true;
+    if (!leadTextBuf) return false;
+    const toEmit = leadTextBuf;
+    leadTextBuf = "";
+    emitRoutedHeaderIfNeeded(false);
+    return emitRawTextChunk(toEmit);
+  };
+
+  const feedGuardedTextChunk = (piiClean: string): boolean => {
+    if (!piiClean || ended) return ended;
+    if (leadTextChecked) {
+      emitRoutedHeaderIfNeeded(false);
+      return emitRawTextChunk(piiClean);
+    }
+    leadTextBuf += piiClean;
+    if (toolStepTracker.hasDispatched()) {
+      return flushLeadBufferToClient();
+    }
+    const trimmedLead = leadTextBuf.trimStart();
+    if (!trimmedLead) {
+      return leadTextBuf.length > NATIVE_LEAD_BUFFER_MAX_CHARS ? flushLeadBufferToClient() : false;
+    }
+    const mightBePseudoBanner =
+      !trimmedLead.includes("```") &&
+      leadTextBuf.length <= NATIVE_LEAD_BUFFER_MAX_CHARS &&
+      (isPseudo200UsageLimitPrefix(trimmedLead) ||
+        isPseudo200UsageLimitText(trimmedLead) ||
+        isPseudo200ContentFilterPrefix(trimmedLead) ||
+        isPseudo200ContentFilterText(trimmedLead));
+    if (mightBePseudoBanner) {
+      return false;
+    }
+    return flushLeadBufferToClient();
+  };
+
   const finalizeStopSequence = (matched: string) => {
     if (ended) return;
     flushThinkingTail();
@@ -378,23 +440,40 @@ export async function* runNativeStreamLoop(
     ended = true;
     detachTurnListeners();
     sendStopGeneration();
-    sessionPool.retireSession(session, isIncognito);
+    sessionPool.retireSession(session, session.dead ? true : isIncognito);
     push({ type: "done", stopReason: "stop_sequence", stopSequence: matched });
   };
 
-  const flushAllTextBuffers = (): boolean => {
+  const flushAllTextBuffers = (checkPseudo200BeforeFlush = false): boolean => {
     if (ended) return true;
     const uiTail = uiTagSanitizer.flush();
     if (uiTail) {
       const piiFromUi = piiRedactor.feedText(uiTail);
-      if (piiFromUi && emitRawTextChunk(piiFromUi)) return true;
+      if (piiFromUi && feedGuardedTextChunk(piiFromUi)) return true;
     }
     const piiTail = piiRedactor.flushText();
-    if (piiTail && emitRawTextChunk(piiTail)) return true;
+    if (piiTail && feedGuardedTextChunk(piiTail)) return true;
+    if (!leadTextChecked && leadTextBuf) {
+      if (checkPseudo200BeforeFlush) {
+        const pseudoHit = classifyPseudo200QuotaOrFilter(assistantOutputText + leadTextBuf);
+        if (pseudoHit === "quota") {
+          leadTextBuf = "";
+          failAndRetire(new GatewayError("AWS Quick account reached its usage limit (quota_exhausted).", 402, "quota_exhausted"));
+          return true;
+        }
+        if (pseudoHit === "content_filter") {
+          leadTextBuf = "";
+          failAndRetire(buildContentFilterError("automated check", false, { isPseudo200: true }));
+          return true;
+        }
+      }
+      if (flushLeadBufferToClient()) return true;
+    }
     if (stopMatcher && !ended) {
       const stopTail = stopMatcher.flush();
       if (stopTail) {
         hasEmittedText = true;
+        hasEmittedClientTextOrTool = true;
         hasYieldedAnyOutput = true;
         assistantOutputText += stopTail;
         push({ type: "text", text: stopTail });
@@ -411,7 +490,7 @@ export async function* runNativeStreamLoop(
   const finalizeToolCallStep = () => {
     if (ended) return;
     flushThinkingTail();
-    if (flushAllTextBuffers()) return;
+    if (flushAllTextBuffers(false)) return;
 
     const calls = toolStepTracker.getDispatched();
     if (calls.length === 0) {
@@ -423,6 +502,7 @@ export async function* runNativeStreamLoop(
 
     for (let i = 0; i < calls.length; i += 1) {
       const call = calls[i]!;
+      hasEmittedClientTextOrTool = true;
       hasYieldedAnyOutput = true;
       push({ type: "tool_call_start", index: i, id: call.id, name: call.name });
       push({ type: "tool_call_delta", index: i, id: call.id, argumentsDelta: call.argumentsJson });
@@ -430,14 +510,24 @@ export async function* runNativeStreamLoop(
     }
     emitUsageOnce(true);
 
-    if (ws.readyState === WebSocket.OPEN && !session.dead) {
+    const partialToolStep =
+      skippedExtraToolForSingleOnly ||
+      calls.length < toolStepTracker.getAnnouncedCount() ||
+      (singleToolOnly && !toolStepTracker.isGenerationDone());
+
+    if (!partialToolStep && ws.readyState === WebSocket.OPEN && !session.dead) {
+      const nextPrefixHash = turn.currentInputPrefixHash
+        ? extendHashWithAssistantTurn(turn.currentInputPrefixHash, assistantOutputText, calls)
+        : undefined;
       sessionPool.park(session, {
         pendingToolCallIds: calls.map((c) => c.id),
-        nextPrefixHash: turn.currentInputPrefixHash,
+        nextPrefixHash,
+        knownAttachments: attachments,
       });
       parkedSession = true;
     } else {
-      sessionPool.retireSession(session, isIncognito);
+      session.pendingToolCallIds = calls.map((c) => c.id);
+      sessionPool.retireSession(session, session.dead ? true : isIncognito);
     }
     ended = true;
     push({ type: "done", stopReason: "tool_calls" });
@@ -450,22 +540,27 @@ export async function* runNativeStreamLoop(
       return;
     }
     flushThinkingTail();
-    if (flushAllTextBuffers()) return;
+    if (flushAllTextBuffers(true)) return;
 
     if (assistantOutputText) {
-      if (isPseudo200UsageLimitText(assistantOutputText)) {
+      const pseudoHit = classifyPseudo200QuotaOrFilter(assistantOutputText);
+      if (pseudoHit === "quota") {
         failAndRetire(new GatewayError("AWS Quick account reached its usage limit (quota_exhausted).", 402, "quota_exhausted"));
         return;
       }
-      if (isPseudo200ContentFilterText(assistantOutputText)) {
+      if (pseudoHit === "content_filter") {
         failAndRetire(buildContentFilterError("automated check", false, { isPseudo200: true }));
         return;
       }
     }
+    if (!hasEmittedText && assistantOutputText.length === 0) {
+      failAndRetire(new GatewayError("Upstream AWS Quick returned an empty response.", 502, "empty_response"));
+      return;
+    }
     clearAllTimers();
     detachTurnListeners();
     emitUsageOnce(true);
-    sessionPool.retireSession(session, isIncognito);
+    sessionPool.retireSession(session, session.dead ? true : isIncognito);
     ended = true;
     push({ type: "done", stopReason: "stop" });
   };
@@ -520,15 +615,45 @@ export async function* runNativeStreamLoop(
     denyInteractiveApproval(ev, evType, payload);
   };
 
-  const handleNativeToolCall = (ev: Record<string, unknown>, payload: Record<string, unknown>, evThreadId?: string) => {
-    const offloadSid = extractOffloadSessionId(payload);
-    const callOutpostId = pickStr(payload, ev, "outpost_id", "outpostId");
+  const handleNativeToolCall = (
+    ev: Record<string, unknown>,
+    payload: Record<string, unknown>,
+    evTypeRaw: string,
+    evThreadId?: string,
+    payloadRootId?: string,
+    explicitOuterThreadId?: string,
+  ) => {
+    const qwMeta = extractQuickworkMetadata(payload);
+    const offloadSid = qwMeta.offloadSessionId;
+    const callOutpostId = pickStr(payload, ev, "outpost_id", "outpostId") || qwMeta.outpostId;
+    const cleanEvThreadId = evThreadId?.trim() || undefined;
+    const cleanRootId = payloadRootId?.trim() || undefined;
+    const cleanOuterThreadId = explicitOuterThreadId?.trim() || undefined;
+    const hasOwnershipProof = Boolean(offloadSid || callOutpostId || cleanEvThreadId);
     if (
+      !hasOwnershipProof ||
       (offloadSid && !ownThreadIds.has(offloadSid)) ||
       (callOutpostId && callOutpostId !== session.outpostId) ||
-      (evThreadId && !ownThreadIds.has(evThreadId))
+      (cleanOuterThreadId && !ownThreadIds.has(cleanOuterThreadId)) ||
+      (cleanEvThreadId && !ownThreadIds.has(cleanEvThreadId)) ||
+      (cleanRootId && !ownThreadIds.has(cleanRootId))
     ) {
+      failAndRetire(
+        new GatewayError(
+          "Blocked cross-session native tool call: missing or mismatched session/outpost ownership.",
+          403,
+          "cloud_tool_blocked",
+        ),
+        true,
+      );
       return;
+    }
+    if (preloadWatcher.isPending() && !hasYieldedAnyOutput) {
+      const preloadStatus = preloadWatcher.onFrame("tool_call", payload);
+      if (preloadStatus === "failed") {
+        failAndRetire(new PreloadSkillRetrySignal(`Native client_tools skill preload missed on '${evTypeRaw}'.`), true);
+        return;
+      }
     }
     touchIdleTimer();
     proto.observeTransport(ev);
@@ -537,7 +662,11 @@ export async function* runNativeStreamLoop(
       pickStr(payload, ev, "tool_call_id", "toolCallId", "id", "tool_id", "toolId") ||
       `call_${crypto.randomBytes(8).toString("hex")}`;
     const wireName = pickStr(payload, ev, "tool_name", "toolName", "name", "action_id", "actionId") || "";
-    const decodedCall = registry.decodeToolCall(wireName, payload.arguments ?? payload.params ?? payload.input ?? {}, toolCallId);
+    const decodedCall = registry.decodeToolCall(
+      wireName,
+      payload.arguments ?? payload.params ?? payload.input ?? payload.parameters ?? {},
+      toolCallId,
+    );
     if (!decodedCall) {
       if (cloudToolGuard.isEnforced()) {
         failAndRetire(
@@ -551,7 +680,10 @@ export async function* runNativeStreamLoop(
       }
       return;
     }
-    if (singleToolOnly && toolStepTracker.hasDispatched()) return;
+    if (singleToolOnly && toolStepTracker.hasDispatched()) {
+      skippedExtraToolForSingleOnly = true;
+      return;
+    }
 
     const redactedArgsObj = piiRedactor.redactObjectStrings(decodedCall.argsObject);
     let redactedArgsJson = "{}";
@@ -590,11 +722,56 @@ export async function* runNativeStreamLoop(
       return;
     }
 
+    const pickTrimmed = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+    const explicitOuterThreadId =
+      pickTrimmed(ev.thread_id) ||
+      pickTrimmed(payload.thread_id) ||
+      pickTrimmed(payload.session_id) ||
+      pickTrimmed(payload.conversation_id);
     const { evThreadId, payloadRootId } = extractFrameThreadIds(ev, payload);
-    if (typeof payload.kernel_thread_id === "string" && payload.kernel_thread_id.trim() && (!evThreadId || ownThreadIds.has(evThreadId))) {
-      ownThreadIds.add(payload.kernel_thread_id.trim());
+
+    if (evType === "tool_call") {
+      if (
+        ((payloadRootId && ownThreadIds.has(payloadRootId)) ||
+          (explicitOuterThreadId && ownThreadIds.has(explicitOuterThreadId))) &&
+        (!payloadRootId || ownThreadIds.has(payloadRootId)) &&
+        (!explicitOuterThreadId || ownThreadIds.has(explicitOuterThreadId)) &&
+        typeof payload.kernel_thread_id === "string" &&
+        payload.kernel_thread_id.trim()
+      ) {
+        ownThreadIds.add(payload.kernel_thread_id.trim());
+      }
+      handleNativeToolCall(ev, payload, evTypeRaw, evThreadId, payloadRootId, explicitOuterThreadId);
+      return;
     }
+
     if (payloadRootId && !ownThreadIds.has(payloadRootId)) return;
+
+    const canAdoptKernelBranch =
+      Boolean(payloadRootId && ownThreadIds.has(payloadRootId)) ||
+      Boolean(explicitOuterThreadId && ownThreadIds.has(explicitOuterThreadId)) ||
+      (!payloadRootId && !explicitOuterThreadId);
+    if (canAdoptKernelBranch) {
+      if (typeof payload.kernel_thread_id === "string" && payload.kernel_thread_id.trim()) {
+        ownThreadIds.add(payload.kernel_thread_id.trim());
+      }
+      if (evType === "tree_sync" || evType === "tree_delta") {
+        const syncInfo = TurnProtocolTracker.parseTreeSync(payload);
+        if (syncInfo.rootSessionId && !ownThreadIds.has(syncInfo.rootSessionId)) {
+          return;
+        }
+        if (syncInfo.activeBranchId) {
+          ownThreadIds.add(syncInfo.activeBranchId);
+        }
+      }
+    }
+
+    if (
+      (explicitOuterThreadId && !ownThreadIds.has(explicitOuterThreadId)) ||
+      (evThreadId && !ownThreadIds.has(evThreadId) && !(payloadRootId && ownThreadIds.has(payloadRootId)))
+    ) {
+      return;
+    }
 
     // 1. Preload skill watcher
     if (preloadWatcher.isPending()) {
@@ -628,17 +805,17 @@ export async function* runNativeStreamLoop(
       return;
     }
 
-    // 3. Outbound native client `tool_call`
-    if (evType === "tool_call") {
-      handleNativeToolCall(ev, payload, evThreadId);
+    // 4. Cloud tool lifecycle events (registered native tools exempt; all others pass CloudToolGuard)
+    if (evType === "tool_progress") {
+      touchIdleTimer();
       return;
     }
-
-    if (evThreadId && !ownThreadIds.has(evThreadId)) return;
-    proto.observeTransport(ev);
-
-    // 4. Cloud tool lifecycle events (registered native tools exempt; all others pass CloudToolGuard)
-    if (evType === "tool_start" || evType === "tool_arguments" || evType === "tool_result") {
+    if (
+      evType === "tool_start" ||
+      evType === "tool_arguments" ||
+      evType === "tool_result" ||
+      evType === "tool_error"
+    ) {
       touchIdleTimer();
       const toolId = pickStr(payload, ev, "tool_id", "toolId", "id", "tool_use_id");
       const toolName = pickStr(payload, ev, "tool_name", "toolName", "name");
@@ -646,30 +823,41 @@ export async function* runNativeStreamLoop(
         Boolean(toolName && registry.isRegisteredModelToolName(toolName)) ||
         Boolean(evType !== "tool_start" && toolId && toolStepTracker.hasAnnounced(toolId));
       if (isNative) {
-        if (evType === "tool_start") toolStepTracker.announce(toolId || toolName || "");
+        const announceKey = toolId || toolName || "";
+        if (
+          singleToolOnly &&
+          announceKey &&
+          !toolStepTracker.hasAnnounced(announceKey) &&
+          (toolStepTracker.getAnnouncedCount() > 0 || toolStepTracker.hasDispatched())
+        ) {
+          skippedExtraToolForSingleOnly = true;
+        }
+        if (evType === "tool_start") toolStepTracker.announce(announceKey);
         else if (evType === "tool_arguments" && toolId) toolStepTracker.announce(toolId);
         return;
       }
+      const rawCloudArgs = payload.arguments ?? payload.input ?? payload.parameters;
       const decision =
         evType === "tool_start"
-          ? cloudToolGuard.onToolStart(toolId, toolName, { canSalvageNativeTool: false, inlineArgs: payload.arguments ?? payload.input })
+          ? cloudToolGuard.onToolStart(toolId, toolName, { canSalvageNativeTool: false, inlineArgs: rawCloudArgs })
           : evType === "tool_arguments"
-            ? cloudToolGuard.onToolArguments(toolId, toolName, payload.arguments ?? payload.input)
+            ? cloudToolGuard.onToolArguments(toolId, toolName, rawCloudArgs)
             : cloudToolGuard.onToolResult(toolId, toolName, payload);
       if (decision.action === "block") {
         const isHarmlessLocalPathHijack =
           decision.reasonKind === "path_violation" && decision.retryableClientToolHijack === true;
         const isHarmlessUiReactionHijack =
           RETRYABLE_NATIVE_UI_REACTION_TOOLS.has((decision.toolName || "").trim().toLowerCase());
-        if ((isHarmlessLocalPathHijack || isHarmlessUiReactionHijack) && !hasYieldedAnyOutput) {
-          failAndRetire(
-            new GatewayError(
-              `AWS Quick ${selection.agentMode} mode invoked cloud tool '${decision.toolName}' instead of registered client tool.`,
-              502,
-              "cloud_tool_hijack",
-            ),
-            true,
-          );
+        if ((isHarmlessLocalPathHijack || isHarmlessUiReactionHijack) && !hasEmittedClientTextOrTool && !isHijackRetry) {
+          const hijackErr = new GatewayError(
+            `AWS Quick ${selection.agentMode} mode invoked cloud tool '${decision.toolName}' instead of registered client tool.`,
+            502,
+            "cloud_tool_hijack",
+          ) as GatewayError & { forceStripSystemPrompt?: boolean };
+          if (isHarmlessUiReactionHijack && !isHarmlessLocalPathHijack) {
+            hijackErr.forceStripSystemPrompt = false;
+          }
+          failAndRetire(hijackErr, true);
           return;
         }
         failAndRetire(
@@ -683,7 +871,10 @@ export async function* runNativeStreamLoop(
         return;
       }
       if (evType === "tool_start") proto.onCloudToolStart(toolId, toolName);
-      else if (evType === "tool_result") proto.onCloudToolResult(toolId, toolName);
+      else if (evType === "tool_result" || evType === "tool_error") {
+        proto.onCloudToolResult(toolId, toolName);
+        toolStepTracker.reopenIfNoNativeCalls();
+      }
       return;
     }
 
@@ -698,7 +889,12 @@ export async function* runNativeStreamLoop(
       }
       return;
     }
-    if (evType === "thinking_start") { touchIdleTimer(); proto.onThinkingStart(); return; }
+    if (evType === "thinking_start") {
+      touchIdleTimer();
+      toolStepTracker.reopenIfNoNativeCalls();
+      proto.onThinkingStart();
+      return;
+    }
     if (evType === "thinking_complete") { touchIdleTimer(); flushThinkingTail(); proto.onThinkingComplete(); return; }
     if (evType === "thinking_delta") {
       const delta = String(payload.delta || "");
@@ -708,7 +904,10 @@ export async function* runNativeStreamLoop(
       const isFirstReal = !sawRealThinking;
       sawRealThinking = true;
       if (!thinkingPolicy.suppressDownstreamThinking) {
-        const prefixed = isFirstReal && emittedRoutedHeader && !delta.startsWith("\n") ? `\n${delta}` : delta;
+        let prefixed = isFirstReal && emittedRoutedHeaderToClient && !delta.startsWith("\n") ? `\n${delta}` : delta;
+        if (isFirstReal && prependThinkingRetrySeparator && !emittedRoutedHeaderToClient && !prefixed.startsWith("\n")) {
+          prefixed = `\n\n${prefixed}`;
+        }
         const safe = piiRedactor.feedThinking(prefixed);
         if (safe) { hasYieldedAnyOutput = true; push({ type: "thinking", text: safe }); }
       }
@@ -720,10 +919,9 @@ export async function* runNativeStreamLoop(
       touchIdleTimer();
       consecutiveEmptyContinuations = 0;
       if (sawRealThinking) flushThinkingTail();
-      emitRoutedHeaderIfNeeded(false);
       const uiClean = uiTagSanitizer.feed(delta);
       const piiClean = uiClean ? piiRedactor.feedText(uiClean) : "";
-      if (piiClean) emitRawTextChunk(piiClean);
+      if (piiClean) feedGuardedTextChunk(piiClean);
       return;
     }
     if (evType === "turn_usage") {
@@ -755,7 +953,7 @@ export async function* runNativeStreamLoop(
     }
     if (evType === "turn_aborted" || evType === "session_end") {
       if (toolStepTracker.hasDispatched()) finalizeToolCallStep();
-      else if (hasEmittedText) finalizeTextCompletion();
+      else if (hasEmittedText || leadTextBuf.length > 0) finalizeTextCompletion();
       else failAndRetire(new GatewayError(`AWS Quick ended native turn unexpectedly (${evTypeRaw || evType})`, 502, "upstream_error"));
       return;
     }
@@ -840,12 +1038,20 @@ export async function* runNativeStreamLoop(
     else turn.signal.addEventListener("abort", onAbort, { once: true });
   }
   if (initialBufferedFrames?.length && !ended) {
-    queueMicrotask(() => {
-      for (const frame of initialBufferedFrames) {
-        if (ended) break;
-        processRawChunk(frame);
-      }
-    });
+    for (const frame of initialBufferedFrames) {
+      if (ended) break;
+      processRawChunk(frame);
+    }
+  }
+  if (!ended && ws.readyState !== WebSocket.OPEN) {
+    if (toolStepTracker.hasDispatched()) {
+      finalizeToolCallStep();
+    } else {
+      failAndRetire(
+        new GatewayError("AWS Quick native WebSocket closed before stream completed.", 502, "upstream_error"),
+        false,
+      );
+    }
   }
 
   try {
@@ -862,8 +1068,11 @@ export async function* runNativeStreamLoop(
     clearAllTimers();
     detachTurnListeners();
     chunked.clear();
-    if (!parkedSession && !session.dead) {
-      sessionPool.retireSession(session, isIncognito);
+    if (!parkedSession) {
+      if (!ended && ws.readyState === WebSocket.OPEN) {
+        sendStopGeneration();
+      }
+      sessionPool.retireSession(session, session.dead ? true : isIncognito);
     }
   }
 }

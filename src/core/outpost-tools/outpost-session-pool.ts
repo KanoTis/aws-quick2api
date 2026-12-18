@@ -11,7 +11,9 @@ import WebSocket from "ws";
 import { resolveOAuthAccessToken } from "../../aws-quick/oauth-token-store.js";
 import { unregisterOutpost } from "../../aws-quick/outpost-registry-api.js";
 import { parseQuickCredential } from "../../aws-quick/outpost-singleton.js";
+import { retireOAuthTaskSessionAsync } from "../../aws-quick/scheduled-anchor.js";
 import type { QuickFrameDecoder, QuickFrameEncoder } from "../../aws-quick/ws-transport.js";
+import type { QuickAttachment } from "../media-utils.js";
 import type { NormalizedToolResult } from "../types.js";
 
 export const NATIVE_PARKED_PING_MS = 25_000;
@@ -42,6 +44,7 @@ export interface NativeOutpostSession {
   deviceName: string;
   registeredFingerprint: string;
   pendingToolCallIds: string[];
+  knownAttachments?: QuickAttachment[];
   lastPrefixHash?: string;
   allowTaskStreamScope: boolean;
   isIncognito: boolean;
@@ -72,6 +75,7 @@ export interface BorrowForToolResultsOptions {
 export interface ParkNativeOutpostSessionOptions {
   pendingToolCallIds: string[];
   nextPrefixHash?: string;
+  knownAttachments?: readonly QuickAttachment[];
 }
 
 export interface NativeOutpostSessionPoolOptions {
@@ -99,6 +103,9 @@ function safeDetachIdleWatchdog(session: NativeOutpostSession): void {
   }
   if (session.idleListeners) {
     const { onClose, onError, onPong, onMessage } = session.idleListeners;
+    if (!session.ws.listeners("error").includes(noopWsErrorListener)) {
+      session.ws.on("error", noopWsErrorListener);
+    }
     session.ws.off("close", onClose);
     session.ws.off("error", onError);
     session.ws.off("pong", onPong);
@@ -107,13 +114,22 @@ function safeDetachIdleWatchdog(session: NativeOutpostSession): void {
   }
 }
 
+const MAX_SLOT_ALIAS_ENTRIES = 512;
+
 export class NativeOutpostSessionPool {
   private readonly sessions = new Map<string, NativeOutpostSession>();
+  private readonly retiredSessions = new WeakSet<NativeOutpostSession>();
+  private readonly invalidatingBusySessions = new Set<NativeOutpostSession>();
+  private readonly slotIdAliases = new Map<string, string>();
+  private readonly slotApiKeys = new Map<string, string>();
+  private readonly slotGens = new Map<string, number>();
+  private globalGen = 0;
   private readonly idleTtlMs: number;
   private readonly pingIntervalMs: number;
   private readonly tokenRefreshMs: number;
   private readonly maxPerSlot: number;
   private readonly unregisterFn: typeof unregisterOutpost;
+  private readonly hasCustomUnregisterFn: boolean;
   private readonly pendingCleanups = new Set<Promise<void>>();
 
   constructor(opts?: NativeOutpostSessionPoolOptions) {
@@ -128,22 +144,83 @@ export class NativeOutpostSessionPool {
     this.maxPerSlot =
       opts?.maxPerSlot && opts.maxPerSlot > 0 ? Math.trunc(opts.maxPerSlot) : MAX_PARKED_NATIVE_SESSIONS_PER_SLOT;
     this.unregisterFn = opts?.unregisterFn ?? unregisterOutpost;
+    this.hasCustomUnregisterFn = Boolean(opts?.unregisterFn);
+  }
+
+  /**
+   * Follows any OAuth refresh-token `rekeySlot` alias chain to the canonical `slotId`.
+   */
+  resolveSlotId(slotId: string): string {
+    let cur = slotId;
+    const seen = new Set<string>();
+    while (this.slotIdAliases.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = this.slotIdAliases.get(cur)!;
+    }
+    return cur;
+  }
+
+  /**
+   * Captures the current `{ global, slot }` invalidation generation before an async WS dial.
+   */
+  getGeneration(rawSlotId: string): { global: number; slot: number } {
+    const slotId = this.resolveSlotId(rawSlotId);
+    return {
+      global: this.globalGen,
+      slot: this.slotGens.get(slotId) ?? 0,
+    };
+  }
+
+  /**
+   * Returns `true` if `invalidateSlot` or `invalidateAll`/`disposeAll` occurred since `captured`.
+   */
+  isGenerationStale(rawSlotId: string, captured: { global: number; slot: number }): boolean {
+    const cur = this.getGeneration(rawSlotId);
+    return cur.global !== captured.global || cur.slot !== captured.slot;
+  }
+
+  /**
+   * Registers an in-flight Path 2 native outpost session (`busy: true`) so `ensureRunCapacityForSlot`,
+   * `stats()`, `rekeySlot()`, `invalidateSlot()`, and `invalidateAll()` accurately account for live
+   * Path 2 streams against AWS Quick's 2-run/account cap.
+   */
+  registerBusy(session: NativeOutpostSession): void {
+    const resolvedSlotId = this.resolveSlotId(session.slotId);
+    if (resolvedSlotId !== session.slotId) {
+      session.slotId = resolvedSlotId;
+    }
+    const latestKey = this.slotApiKeys.get(resolvedSlotId);
+    if (latestKey) {
+      session.apiKey = latestKey;
+    }
+    if (this.retiredSessions.has(session)) return;
+    if (session.dead) {
+      this.invalidatingBusySessions.add(session);
+      return;
+    }
+    session.busy = true;
+    session.lastUsedAt = Date.now();
+    this.sessions.delete(session.key);
+    this.sessions.set(session.key, session);
   }
 
   /**
    * Matches an idle, non-dead, open native session belonging to `(slotId, scope)` whose
-   * `pendingToolCallIds` covers ALL `trailingToolResults.map(r => r.toolCallId)`.
-   * Marks the matched session `busy = true`, detaches idle listeners/timers, and returns it.
+   * `pendingToolCallIds` has exact set equality with `trailingToolResults.map(r => r.toolCallId)`.
+   * If a matching session's `pendingToolCallIds` is a strict superset of the returned tool results,
+   * retires that parked session immediately and returns `null` so Turn 2 cold-imports via Path 2
+   * instead of hanging 60s waiting for unreturned sibling tool calls.
    */
   borrowForToolResults(opts: BorrowForToolResultsOptions): NativeOutpostSession | null {
     if (!opts.trailingToolResults || opts.trailingToolResults.length === 0) return null;
-    const requestedIds: string[] = [];
+    const uniqueRequestedIds = new Set<string>();
     for (const r of opts.trailingToolResults) {
       const id = (r.toolCallId || "").trim();
-      if (id) requestedIds.push(id);
+      if (id) uniqueRequestedIds.add(id);
     }
-    if (requestedIds.length === 0) return null;
+    if (uniqueRequestedIds.size === 0) return null;
 
+    const resolvedSlotId = this.resolveSlotId(opts.slotId);
     const targetScope = opts.scope || "default";
     const targetConv = opts.conversationKey || "";
     const now = Date.now();
@@ -151,7 +228,7 @@ export class NativeOutpostSessionPool {
     let best: NativeOutpostSession | null = null;
     let bestScore = -1;
 
-    for (const session of this.sessions.values()) {
+    for (const session of Array.from(this.sessions.values())) {
       if (session.dead || session.busy) continue;
       if (session.ws.readyState !== WebSocket.OPEN) {
         this.retireSession(session, false);
@@ -161,12 +238,17 @@ export class NativeOutpostSessionPool {
         this.retireSession(session, session.isIncognito);
         continue;
       }
-      if (session.slotId !== opts.slotId || session.scope !== targetScope) continue;
+      if (this.resolveSlotId(session.slotId) !== resolvedSlotId || session.scope !== targetScope) continue;
       if (session.pendingToolCallIds.length === 0) continue;
 
       const pendingSet = new Set(session.pendingToolCallIds);
-      const coversAll = requestedIds.every((id) => pendingSet.has(id));
-      if (!coversAll) continue;
+      const allRequestedInPending = Array.from(uniqueRequestedIds).every((id) => pendingSet.has(id));
+      if (!allRequestedInPending) continue;
+      if (uniqueRequestedIds.size < pendingSet.size) {
+        this.retireSession(session, session.isIncognito);
+        continue;
+      }
+      if (uniqueRequestedIds.size !== pendingSet.size) continue;
 
       let score = 1;
       if (targetConv && session.conversationKey === targetConv) score += 4;
@@ -191,7 +273,25 @@ export class NativeOutpostSessionPool {
    * at most `maxPerSlot` (default 2) parked native sessions per slot (evicting LRU cleanly).
    */
   park(session: NativeOutpostSession, opts: ParkNativeOutpostSessionOptions): void {
-    if (session.dead || session.ws.readyState !== WebSocket.OPEN) {
+    const resolvedSlotId = this.resolveSlotId(session.slotId);
+    if (resolvedSlotId !== session.slotId) {
+      session.slotId = resolvedSlotId;
+    }
+    const latestKey = this.slotApiKeys.get(resolvedSlotId);
+    if (latestKey) {
+      session.apiKey = latestKey;
+    }
+    session.pendingToolCallIds = Array.from(
+      new Set(opts.pendingToolCallIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (opts.knownAttachments !== undefined) {
+      session.knownAttachments = [...opts.knownAttachments];
+    }
+    if (session.dead) {
+      this.retireSession(session, true);
+      return;
+    }
+    if (session.ws.readyState !== WebSocket.OPEN) {
       this.retireSession(session, session.isIncognito);
       return;
     }
@@ -200,9 +300,6 @@ export class NativeOutpostSessionPool {
 
     const now = Date.now();
     session.busy = false;
-    session.pendingToolCallIds = Array.from(
-      new Set(opts.pendingToolCallIds.map((id) => id.trim()).filter(Boolean)),
-    );
     if (opts.nextPrefixHash !== undefined) {
       session.lastPrefixHash = opts.nextPrefixHash;
     }
@@ -343,10 +440,11 @@ export class NativeOutpostSessionPool {
    * Evicts the oldest idle parked native session for `slotId` to free a WebSocket / agent-run slot.
    * Returns `true` if a session was evicted.
    */
-  evictOldestIdleForSlot(slotId: string): boolean {
+  evictOldestIdleForSlot(rawSlotId: string): boolean {
+    const slotId = this.resolveSlotId(rawSlotId);
     let oldest: NativeOutpostSession | null = null;
     for (const s of this.sessions.values()) {
-      if (s.dead || s.busy || s.slotId !== slotId) continue;
+      if (s.dead || s.busy || this.resolveSlotId(s.slotId) !== slotId) continue;
       if (!oldest || s.lastUsedAt < oldest.lastUsedAt) {
         oldest = s;
       }
@@ -363,15 +461,16 @@ export class NativeOutpostSessionPool {
    * Returns the number of evicted parked sessions.
    */
   ensureRunCapacityForSlot(
-    slotId: string,
+    rawSlotId: string,
     maxConcurrentRuns = MAX_CONCURRENT_NATIVE_RUNS_PER_SLOT,
   ): number {
+    const slotId = this.resolveSlotId(rawSlotId);
     let evicted = 0;
     while (true) {
       let liveForSlot = 0;
       let hasIdle = false;
       for (const s of this.sessions.values()) {
-        if (s.dead || s.slotId !== slotId) continue;
+        if (s.dead || this.resolveSlotId(s.slotId) !== slotId) continue;
         liveForSlot += 1;
         if (!s.busy) hasIdle = true;
       }
@@ -389,14 +488,18 @@ export class NativeOutpostSessionPool {
    * `unregisterOutpost` (never throws, tracked for graceful shutdown).
    */
   retireSession(session: NativeOutpostSession, deleteCloudSession = true): void {
-    if (session.dead) return;
+    if (this.retiredSessions.has(session)) return;
+    this.retiredSessions.add(session);
+    this.invalidatingBusySessions.delete(session);
     session.dead = true;
     session.busy = false;
     this.sessions.delete(session.key);
     safeDetachIdleWatchdog(session);
 
     const wsWasOpen = session.ws.readyState === WebSocket.OPEN;
-    session.ws.on("error", noopWsErrorListener);
+    if (!session.ws.listeners("error").includes(noopWsErrorListener)) {
+      session.ws.on("error", noopWsErrorListener);
+    }
     if (wsWasOpen && session.threadId) {
       if (session.pendingToolCallIds.length > 0) {
         try {
@@ -441,17 +544,28 @@ export class NativeOutpostSessionPool {
       session.ws.close();
     } catch {}
 
-    if (session.outpostId && session.apiKey) {
+    const shouldRetireScheduledTaskSession =
+      deleteCloudSession &&
+      Boolean(session.threadId) &&
+      session.threadId.startsWith("scheduled-") &&
+      !this.hasCustomUnregisterFn;
+
+    if ((session.outpostId || shouldRetireScheduledTaskSession) && session.apiKey) {
       try {
         const parsed = parseQuickCredential(session.apiKey);
         if (parsed.mode === "oauth" && parsed.oauth) {
           const oauthCred = parsed.oauth;
-          const p = waitClosePromise
-            .then(() => this.unregisterFn(oauthCred, session.outpostId, session.proxyUrl))
-            .then(() => undefined)
-            .catch(() => undefined);
-          this.pendingCleanups.add(p);
-          void p.finally(() => this.pendingCleanups.delete(p));
+          if (shouldRetireScheduledTaskSession) {
+            retireOAuthTaskSessionAsync(oauthCred, session.threadId, session.proxyUrl);
+          }
+          if (session.outpostId) {
+            const p = waitClosePromise
+              .then(() => this.unregisterFn(oauthCred, session.outpostId, session.proxyUrl))
+              .then(() => undefined)
+              .catch(() => undefined);
+            this.pendingCleanups.add(p);
+            void p.finally(() => this.pendingCleanups.delete(p));
+          }
         }
       } catch {
         // Never throw during background outpost cleanup
@@ -460,29 +574,101 @@ export class NativeOutpostSessionPool {
   }
 
   /**
-   * Migrates tracked sessions when an OAuth slot's refresh token rotates.
+   * Migrates tracked sessions and records a slot-ID alias when an OAuth slot's refresh token rotates
+   * (including mid-dial before `registerBusy`).
    */
   rekeySlot(oldSlotId: string, newSlotId: string, newApiKey?: string): void {
     if (!oldSlotId || !newSlotId || oldSlotId === newSlotId) return;
+    this.slotIdAliases.delete(newSlotId);
+    for (const [k, v] of this.slotIdAliases.entries()) {
+      if (v === oldSlotId) {
+        if (k === newSlotId) this.slotIdAliases.delete(k);
+        else this.slotIdAliases.set(k, newSlotId);
+      }
+    }
+    while (this.slotIdAliases.size >= MAX_SLOT_ALIAS_ENTRIES) {
+      const oldest = this.slotIdAliases.keys().next().value;
+      if (oldest === undefined) break;
+      this.slotIdAliases.delete(oldest);
+    }
+    this.slotIdAliases.set(oldSlotId, newSlotId);
+
+    const prevKey = this.slotApiKeys.get(oldSlotId);
+    this.slotApiKeys.delete(oldSlotId);
+    const effectiveKey = newApiKey || prevKey;
+    if (effectiveKey) {
+      this.slotApiKeys.delete(newSlotId);
+      while (this.slotApiKeys.size >= MAX_SLOT_ALIAS_ENTRIES) {
+        const oldest = this.slotApiKeys.keys().next().value;
+        if (oldest === undefined) break;
+        this.slotApiKeys.delete(oldest);
+      }
+      this.slotApiKeys.set(newSlotId, effectiveKey);
+    }
+
+    const prevGen = this.slotGens.get(oldSlotId);
+    if (prevGen !== undefined) {
+      this.slotGens.delete(oldSlotId);
+      this.slotGens.set(newSlotId, Math.max(this.slotGens.get(newSlotId) ?? 0, prevGen));
+    }
+
     for (const s of this.sessions.values()) {
       if (s.slotId !== oldSlotId) continue;
       s.slotId = newSlotId;
-      if (newApiKey) s.apiKey = newApiKey;
+      if (effectiveKey) s.apiKey = effectiveKey;
+    }
+    for (const s of this.invalidatingBusySessions) {
+      if (s.slotId !== oldSlotId) continue;
+      s.slotId = newSlotId;
+      if (effectiveKey) s.apiKey = effectiveKey;
     }
   }
 
   /**
-   * Retires all idle sessions for `slotId` and marks any busy sessions dead so they retire
-   * immediately when their in-flight turn completes instead of re-parking.
+   * Retires all idle sessions for `slotId`, bumps the slot generation so any mid-dial Path 2 turn
+   * will not park stale state, and marks any busy sessions dead so they retire on completion.
    */
-  invalidateSlot(slotId: string): number {
+  invalidateSlot(rawSlotId: string): number {
+    const slotId = this.resolveSlotId(rawSlotId);
+    const nextGen = (this.slotGens.get(slotId) ?? 0) + 1;
+    this.slotGens.delete(slotId);
+    while (this.slotGens.size >= MAX_SLOT_ALIAS_ENTRIES) {
+      const oldest = this.slotGens.keys().next().value;
+      if (oldest === undefined) break;
+      this.slotGens.delete(oldest);
+    }
+    this.slotGens.set(slotId, nextGen);
+
     let count = 0;
     for (const session of Array.from(this.sessions.values())) {
-      if (session.slotId !== slotId) continue;
+      if (this.resolveSlotId(session.slotId) !== slotId) continue;
       count += 1;
       if (session.busy) {
         this.sessions.delete(session.key);
         session.dead = true;
+        this.invalidatingBusySessions.add(session);
+      } else {
+        this.retireSession(session, true);
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Non-destructively invalidates all tracked native outpost sessions across all slots:
+   * bumps `globalGen` (fencing mid-dial turns), immediately retires idle (`!s.busy`) sessions,
+   * and marks in-flight (`s.busy`) sessions `s.dead = true` so active streaming turns finish
+   * cleanly and auto-retire on completion instead of being killed mid-stream.
+   */
+  invalidateAll(): number {
+    this.globalGen += 1;
+    let count = 0;
+    for (const session of Array.from(this.sessions.values())) {
+      count += 1;
+      if (session.busy) {
+        this.sessions.delete(session.key);
+        session.dead = true;
+        this.invalidatingBusySessions.add(session);
       } else {
         this.retireSession(session, true);
       }
@@ -502,10 +688,15 @@ export class NativeOutpostSessionPool {
   }
 
   async disposeAll(timeoutMs = 4_000): Promise<void> {
+    this.globalGen += 1;
     for (const session of Array.from(this.sessions.values())) {
       this.retireSession(session, true);
     }
+    for (const busySession of Array.from(this.invalidatingBusySessions)) {
+      this.retireSession(busySession, true);
+    }
     this.sessions.clear();
+    this.invalidatingBusySessions.clear();
     if (this.pendingCleanups.size > 0) {
       const all = Promise.allSettled(Array.from(this.pendingCleanups));
       if (timeoutMs > 0) {

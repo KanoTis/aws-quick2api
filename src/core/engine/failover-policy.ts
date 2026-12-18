@@ -62,7 +62,13 @@ export function shouldRunStage5WarmToColdFallback(params: {
   const { gwErr, preClass, lastExecMode, canRetryWithoutClientText, aborted, maxAttempts } = params;
   const isDeletedTaskAnchorErr = /no longer exists/i.test(gwErr.message);
   if (/exceeded maximum interactive approval requests/i.test(gwErr.message)) return false;
-  if (lastExecMode !== "warm_incremental" && !isDeletedTaskAnchorErr) return false;
+  if (
+    lastExecMode !== "warm_incremental" &&
+    lastExecMode !== "parked_tool_resume" &&
+    !isDeletedTaskAnchorErr
+  ) {
+    return false;
+  }
   if (!canRetryWithoutClientText || aborted || gwErr.status === 504) return false;
   if (STAGE5_EXCLUDED_CODES.has(gwErr.code)) return false;
   if (preClass.isQuotaErr || preClass.isConnLimitErr || preClass.isRateLimitErr || preClass.isAuthErr) {

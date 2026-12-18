@@ -27,38 +27,83 @@ function asRecord(val: unknown): Record<string, unknown> | null {
   return null;
 }
 
-function readOffloadSessionIdFromQuickwork(container: Record<string, unknown> | null): string | undefined {
-  if (!container) return undefined;
+export interface ExtractedQuickworkMetadata {
+  offloadSessionId?: string;
+  outpostId?: string;
+}
+
+function readQuickworkFields(container: Record<string, unknown> | null): ExtractedQuickworkMetadata {
+  if (!container) return {};
   const qw = asRecord(container._quickwork);
-  if (!qw) return undefined;
-  const sid = qw.offload_session_id ?? qw.offloadSessionId;
-  return typeof sid === "string" && sid.trim() ? sid.trim() : undefined;
+  if (!qw) return {};
+  const rawSid = qw.offload_session_id ?? qw.offloadSessionId;
+  const rawOutpost = qw.outpost_id ?? qw.outpostId;
+  return {
+    ...(typeof rawSid === "string" && rawSid.trim() ? { offloadSessionId: rawSid.trim() } : {}),
+    ...(typeof rawOutpost === "string" && rawOutpost.trim() ? { outpostId: rawOutpost.trim() } : {}),
+  };
+}
+
+/**
+ * Extracts `_quickwork` ownership metadata (`offload_session_id` and `outpost_id`) across
+ * `payload.arguments`, `payload.params`, `payload.input`, nested MCP action wrappers, and
+ * top-level `payload._quickwork` (supporting both plain objects and stringified JSON).
+ */
+export function extractQuickworkMetadata(payload: Record<string, unknown>): ExtractedQuickworkMetadata {
+  let offloadSessionId: string | undefined;
+  let outpostId: string | undefined;
+
+  const absorb = (meta: ExtractedQuickworkMetadata) => {
+    if (!offloadSessionId && meta.offloadSessionId) offloadSessionId = meta.offloadSessionId;
+    if (!outpostId && meta.outpostId) outpostId = meta.outpostId;
+  };
+
+  const inspectEnvelope = (rawContainer: unknown, depth = 0) => {
+    const obj = asRecord(rawContainer);
+    if (!obj) return;
+    absorb(readQuickworkFields(obj));
+    if (depth >= 2) return;
+    for (const subKey of ["params", "arguments", "input", "parameters"] as const) {
+      if (Object.prototype.hasOwnProperty.call(obj, subKey)) {
+        inspectEnvelope(obj[subKey], depth + 1);
+      }
+    }
+  };
+
+  inspectEnvelope(payload.arguments, 0);
+  inspectEnvelope(payload.params, 0);
+  inspectEnvelope(payload.input, 0);
+  inspectEnvelope(payload.parameters, 0);
+  absorb(readQuickworkFields(payload));
+
+  if (!offloadSessionId) {
+    const directSid = payload.offload_session_id ?? payload.offloadSessionId;
+    if (typeof directSid === "string" && directSid.trim()) {
+      offloadSessionId = directSid.trim();
+    }
+  }
+  if (!outpostId) {
+    const directOid = payload.outpost_id ?? payload.outpostId;
+    if (typeof directOid === "string" && directOid.trim()) {
+      outpostId = directOid.trim();
+    }
+  }
+
+  return {
+    ...(offloadSessionId ? { offloadSessionId } : {}),
+    ...(outpostId ? { outpostId } : {}),
+  };
 }
 
 /**
  * Extracts `_quickwork.offload_session_id` from an inbound `tool_call` payload so callers can
  * strictly enforce multi-tenant session ownership before dispatching any tool execution.
  *
- * Checks both:
- * - `payload.arguments._quickwork.offload_session_id`
- * - `payload.arguments.params._quickwork.offload_session_id`
+ * Inspects `payload.arguments`, `payload.params`, `payload.input`, and top-level `payload._quickwork`
+ * (including stringified JSON envelopes).
  */
 export function extractOffloadSessionId(payload: Record<string, unknown>): string | undefined {
-  const argsObj = asRecord(payload.arguments);
-  if (argsObj) {
-    const direct = readOffloadSessionIdFromQuickwork(argsObj);
-    if (direct) return direct;
-
-    const paramsObj = asRecord(argsObj.params);
-    const fromParams = readOffloadSessionIdFromQuickwork(paramsObj);
-    if (fromParams) return fromParams;
-  }
-
-  const topQw = readOffloadSessionIdFromQuickwork(payload);
-  if (topQw) return topQw;
-
-  const directField = payload.offload_session_id ?? payload.offloadSessionId;
-  return typeof directField === "string" && directField.trim() ? directField.trim() : undefined;
+  return extractQuickworkMetadata(payload).offloadSessionId;
 }
 
 export type PreloadSkillStatus = "pending" | "confirmed" | "failed";
@@ -150,9 +195,23 @@ export class NativeToolStepTracker {
   private open = true;
 
   announce(toolId: string): void {
+    if (!this.open && this.dispatched.length === 0 && this.announced.size === 0) {
+      this.open = true;
+    }
     const clean = (toolId || "").trim();
     if (clean) {
       this.announced.add(clean);
+    }
+  }
+
+  /**
+   * Re-opens generation tracking after an intermediate cloud-tool sub-step (`file_read` on spilled
+   * tool output or `web_search`) completed without any native client tool announcements or dispatches,
+   * preventing Step 2's parallel native client tool calls from finalizing prematurely on call #1.
+   */
+  reopenIfNoNativeCalls(): void {
+    if (this.dispatched.length === 0 && this.announced.size === 0) {
+      this.open = true;
     }
   }
 

@@ -14,6 +14,7 @@ export const NATIVE_CLIENT_CONNECTOR_NAME = "mcp__client_tools";
 export const NATIVE_PRELOAD_SKILLS = ["client_tools"] as const;
 export const MAX_OUTPOST_TOOL_DESCRIPTION_CHARS = 8_000;
 export const MAX_NATIVE_OUTPOST_TOOLS = 128;
+export const MAX_ROUTING_OVERFLOW_NOTES_BYTES = 12_000;
 
 const CORE_CODING_TOOL_RE =
   /^(?:bash|sh|shell|exec|execute|run|run_command|terminal|read|read_file|view|view_file|cat|write|write_file|create_file|edit|edit_file|str_replace|replace|patch|apply_patch|multi_edit|grep|ripgrep|rg|search|search_files|find|glob|list|list_dir|list_files|ls|web_fetch|fetch|web_search|todo|task|agent|notebook_edit)$/i;
@@ -109,17 +110,20 @@ function canonicalizeForJson(val: unknown): unknown {
 
 /**
  * Builds a deterministic, collision-resistant AWS Quick wire alias for a client tool name:
- * `tool__${sha256(name).slice(0, 16)}_${slug24}`.
+ * `tool__${sha256(name).slice(0, 16)}_${slug17}`.
+ *
+ * `device_<16hex>_` (24 chars) + `tool__<16hex>_` (23 chars) + `slug17` (<= 17 chars) <= 64 chars,
+ * guaranteeing `${deviceSlug}_${alias}` never overflows Bedrock's 64-char tool-name limit.
  */
 export function buildToolWireAlias(name: string): string {
   const hash16 = sha256Hex(name).slice(0, 16);
-  const slug24 =
+  const slug17 =
     name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 24) || "tool";
-  return `tool__${hash16}_${slug24}`;
+      .slice(0, 17) || "tool";
+  return `tool__${hash16}_${slug17}`;
 }
 
 /**
@@ -196,6 +200,7 @@ function extractEmbeddedWireName(rawArgs: unknown): string | undefined {
 function selectPrioritizedTools(
   tools: readonly NormalizedTool[],
   maxTools: number,
+  forcedToolName?: string,
 ): NormalizedTool[] {
   const deduped: NormalizedTool[] = [];
   const seen = new Set<string>();
@@ -207,9 +212,16 @@ function selectPrioritizedTools(
   }
   if (deduped.length <= maxTools) return deduped;
 
+  const cleanForced = forcedToolName?.trim() || "";
+  const cleanForcedLower = cleanForced.toLowerCase();
+
   const scoreTool = (t: NormalizedTool): number => {
+    const tName = t.name.trim();
+    if (cleanForced && (tName === cleanForced || tName.toLowerCase() === cleanForcedLower)) {
+      return -1;
+    }
     const isDeferred = Boolean(t.deferLoading);
-    const isCore = CORE_CODING_TOOL_RE.test(t.name.trim());
+    const isCore = CORE_CODING_TOOL_RE.test(tName);
     if (!isDeferred && isCore) return 0;
     if (!isDeferred) return 1;
     if (isCore) return 2;
@@ -230,6 +242,7 @@ function selectPrioritizedTools(
  */
 export class NativeOutpostToolRegistry {
   private readonly deviceName: string;
+  private readonly deviceSlug: string;
   private readonly entries: RegisteredToolEntry[];
   private readonly byOrigName = new Map<string, RegisteredToolEntry>();
   private readonly byAlias = new Map<string, RegisteredToolEntry>();
@@ -240,10 +253,20 @@ export class NativeOutpostToolRegistry {
   constructor(
     tools: readonly NormalizedTool[],
     deviceName: string,
+    forcedToolNameOrMaxTools?: string | number,
     maxTools = MAX_NATIVE_OUTPOST_TOOLS,
   ) {
     this.deviceName = deviceName;
-    const selected = selectPrioritizedTools(tools, Math.max(0, Math.trunc(maxTools)));
+    this.deviceSlug = deviceName.trim().replace(/ /g, "_");
+    const forcedToolName =
+      typeof forcedToolNameOrMaxTools === "string" ? forcedToolNameOrMaxTools : undefined;
+    const effectiveMaxTools =
+      typeof forcedToolNameOrMaxTools === "number" ? forcedToolNameOrMaxTools : maxTools;
+    const selected = selectPrioritizedTools(
+      tools,
+      Math.max(0, Math.trunc(effectiveMaxTools)),
+      forcedToolName,
+    );
     this.entries = [];
 
     for (const tool of selected) {
@@ -309,15 +332,47 @@ export class NativeOutpostToolRegistry {
   }
 
   /**
-   * Returns true when `modelName` corresponds to a tool registered in THIS session's outpost
-   * (exact `modelToolName`, exact wire `alias`, or suffixed with `_${alias}`).
+   * Returns true ONLY when `modelName` corresponds to a tool registered in THIS session's outpost
+   * (`this.byModelName`, `this.byAlias`, `${this.deviceSlug}__${alias}`, `${this.deviceSlug}_${alias}`,
+   * `mcp__client_tools__${alias}`, or `mcp__client_tools_${alias}`).
+   * Rejects any foreign `device_<other>_*` prefix for strict multi-tenant isolation.
    */
   isRegisteredModelToolName(modelName: string): boolean {
     const trimmed = (modelName || "").trim();
     if (!trimmed) return false;
     if (this.byModelName.has(trimmed) || this.byAlias.has(trimmed)) return true;
-    for (const entry of this.entries) {
-      if (trimmed.endsWith(`_${entry.alias}`)) return true;
+    return this.resolveScopedPrefixedEntry(trimmed) !== undefined;
+  }
+
+  private resolveScopedPrefixedEntry(trimmed: string): RegisteredToolEntry | undefined {
+    const prefixes = [
+      `${this.deviceSlug}__`,
+      `${this.deviceSlug}_`,
+      `${NATIVE_CLIENT_CONNECTOR_NAME}__`,
+      `${NATIVE_CLIENT_CONNECTOR_NAME}_`,
+    ];
+    for (const prefix of prefixes) {
+      if (this.deviceSlug && trimmed.startsWith(prefix)) {
+        const rest = trimmed.slice(prefix.length);
+        const found = this.byAlias.get(rest);
+        if (found) return found;
+      } else if (!this.deviceSlug && prefix.startsWith(NATIVE_CLIENT_CONNECTOR_NAME) && trimmed.startsWith(prefix)) {
+        const rest = trimmed.slice(prefix.length);
+        const found = this.byAlias.get(rest);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
+  private isForeignDeviceOrTruncatedToolName(trimmed: string): boolean {
+    if (/^device_[0-9a-f]{8,}_/i.test(trimmed)) {
+      if (!this.deviceSlug || !trimmed.startsWith(`${this.deviceSlug}_`)) {
+        return true;
+      }
+    }
+    if (/^t_[0-9a-f]{8}_/i.test(trimmed) && !this.byModelName.has(trimmed)) {
+      return true;
     }
     return false;
   }
@@ -327,16 +382,22 @@ export class NativeOutpostToolRegistry {
     const out = new Set<string>();
     for (const entry of this.entries) {
       if (entry.modelToolName) out.add(entry.modelToolName.toLowerCase());
+      if (this.deviceSlug) out.add(`${this.deviceSlug}_${entry.alias}`.toLowerCase());
     }
     return out;
   }
 
   /**
    * Resolves an inbound AWS Quick wire alias or model tool name back to the client's original tool name.
+   * Strict device scoping: any `device_<hex>_*` prefix not matching `${this.deviceSlug}_` fails closed (`null`).
    */
   resolveClientName(wireOrModelName: string): string | null {
     const trimmed = (wireOrModelName || "").trim();
     if (!trimmed) return null;
+
+    if (/^device_[0-9a-f]{8,}_/i.test(trimmed) && (!this.deviceSlug || !trimmed.startsWith(`${this.deviceSlug}_`))) {
+      return null;
+    }
 
     const exactAlias = this.byAlias.get(trimmed);
     if (exactAlias) return exactAlias.tool.name;
@@ -344,10 +405,11 @@ export class NativeOutpostToolRegistry {
     const exactModel = this.byModelName.get(trimmed);
     if (exactModel) return exactModel.tool.name;
 
-    for (const entry of this.entries) {
-      if (trimmed.endsWith(`_${entry.alias}`) || trimmed.endsWith(`__${entry.alias}`)) {
-        return entry.tool.name;
-      }
+    const scopedEntry = this.resolveScopedPrefixedEntry(trimmed);
+    if (scopedEntry) return scopedEntry.tool.name;
+
+    if (/^t_[0-9a-f]{8}_/i.test(trimmed)) {
+      return null;
     }
 
     const exactOrig = this.byOrigName.get(trimmed);
@@ -398,15 +460,32 @@ export class NativeOutpostToolRegistry {
       `This request's client executes its own tools on device ${outpostId} (${this.deviceName}).`,
       "Use these registered tools for local client actions and return their results to the user.",
       "Use only this device and the exact registered names below; other devices belong to other client conversations.",
-      "Client file paths are arguments to these tools; they are not Quick cloud filesystem paths. Never invoke Quick's built-in file_read, file_read_image, ripgrep, bash, run_python, VFS, or another device for a client path (including image files like .png/.jpg).",
+      "Client file paths are arguments to these tools; they are not Quick cloud filesystem paths. Never invoke Quick's built-in file_read, file_read_image, file_read_pdf, ripgrep, bash, run_python, VFS, or another device for a client local path (including image files like .png/.jpg). Quick's built-in file_read / file_read_image / file_read_pdf are allowed ONLY at workspace/attached_files/<filename> (or workspace/tools/<own_device_tool>/...) for files explicitly attached to this cloud message.",
       "Tool name mapping:",
     ];
 
     const overflowDetails: string[] = [];
+    let remainingOverflowBytes = MAX_ROUTING_OVERFLOW_NOTES_BYTES;
     for (const entry of this.entries) {
-      lines.push(`- ${entry.tool.name}: ${entry.modelToolName} (wire name ${entry.alias})`);
-      if (entry.descriptionTail) {
-        overflowDetails.push(`## ${entry.tool.name} (continued)\n${entry.descriptionTail}`);
+      const displayToolName =
+        Buffer.byteLength(entry.tool.name, "utf8") > 128
+          ? `${sliceUtf8ByBytes(entry.tool.name, 125).head}...`
+          : entry.tool.name;
+      lines.push(`- ${displayToolName}: ${entry.modelToolName} (wire name ${entry.alias})`);
+      if (entry.descriptionTail && remainingOverflowBytes > 64) {
+        const header = `## ${displayToolName} (continued)\n`;
+        const headerBytes = Buffer.byteLength(header, "utf8");
+        if (remainingOverflowBytes > headerBytes + 32) {
+          const tailBudget = remainingOverflowBytes - headerBytes;
+          const { head: fittedTail, tail: droppedTail } = sliceUtf8ByBytes(entry.descriptionTail, tailBudget);
+          const cleanFitted = fittedTail.trim();
+          if (cleanFitted) {
+            const suffix = droppedTail ? "\n...[truncated]" : "";
+            const note = `${header}${cleanFitted}${suffix}`;
+            overflowDetails.push(note);
+            remainingOverflowBytes = Math.max(0, remainingOverflowBytes - Buffer.byteLength(note, "utf8") - 1);
+          }
+        }
       }
     }
 
@@ -454,6 +533,9 @@ export class NativeOutpostToolRegistry {
     toolCallId: string,
   ): NormalizedToolCall | null {
     const primaryName = (wireName || "").trim();
+    if (primaryName && this.isForeignDeviceOrTruncatedToolName(primaryName)) {
+      return null;
+    }
     const embeddedName = extractEmbeddedWireName(rawArgs);
 
     let clientName = primaryName ? this.resolveClientName(primaryName) : null;

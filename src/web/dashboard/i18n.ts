@@ -549,6 +549,8 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "复制全部提示词 Markdown 摘要，方便粘贴给 AI 辅助评估或改写": "Copy all prompt groups as Markdown to paste into an AI assistant for review or tuning",
       "工具调用桥接模式": "Tool Bridge Mode",
       "OAuth 账号优先走原生 Outpost MCP 通道，Web Cookie 等自动回退 XML 桥接（推荐）。": "Uses native Outpost MCP for OAuth accounts and falls back to XML bridge for Web Cookie accounts (recommended).",
+      "仅允许使用原生 Outpost MCP 工具通道（需 OAuth 凭证）；Web Cookie 等不支持的凭证将直接报错而非回退 XML。": "Uses native Outpost MCP only (requires OAuth credentials); non-OAuth credentials fail fast instead of falling back to XML.",
+      "强制使用传统 XML <tool_call> 提示词桥接，不启用 Outpost 虚拟设备与技能预加载。": "Forces legacy XML <tool_call> prompt bridging without virtual Outpost registration or skill preloading.",
       "自动（原生 Outpost · 默认推荐）": "Auto (Native Outpost · Default)",
       "仅原生 Outpost MCP 通道": "Native Outpost MCP Only",
       "传统 XML <tool_call> 桥接": "Legacy XML <tool_call> Bridge"
@@ -668,11 +670,11 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
           cSelMenu.appendChild(item);
         });
         const rect = trigger.getBoundingClientRect();
-        cSelMenu.style.minWidth = Math.max(rect.width, 160) + "px";
+        cSelMenu.style.minWidth = Math.min(Math.max(rect.width, 160), Math.max(120, window.innerWidth - 16)) + "px";
         cSelMenu.classList.add("open");
         const mw = cSelMenu.offsetWidth || rect.width;
         const mh = cSelMenu.offsetHeight || 200;
-        const left = Math.min(window.innerWidth - mw - 12, Math.max(12, rect.left));
+        const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.left));
         const top = rect.bottom + mh + 12 > window.innerHeight ? Math.max(12, rect.top - mh - 4) : rect.bottom + 4;
         cSelMenu.style.left = left + "px";
         cSelMenu.style.top = top + "px";
@@ -769,6 +771,10 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       if ($("credBatchEnableBtn")) $("credBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if ($("ckBatchEnableBtn")) $("ckBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if ($("batchEnableBtn")) $("batchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
+      document.querySelectorAll("option[data-custom-turns]").forEach((o) => {
+        const cv = o.getAttribute("data-custom-turns") || "";
+        if (cv) o.textContent = cv === "0" ? tr("关闭定期重发（仅漂移时补发）", "Periodic Off (Drift Only)") : tr("每 " + cv + " 轮重发", "Every " + cv + " Turns");
+      });
       if (typeof syncAllSelects === 'function') syncAllSelects();
       if (typeof window.__syncPromptUiState === 'function') window.__syncPromptUiState();
       if ($("langToggleBtn")) $("langToggleBtn").querySelector(".tb-lbl").textContent = currentLang === "en" ? "EN" : "中文";

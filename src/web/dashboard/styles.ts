@@ -80,7 +80,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .c-sel-wrap { position: relative; display: inline-flex; align-items: center; }
     .c-sel-native { position: absolute !important; inset: 0; opacity: 0; pointer-events: none; width: 100%; height: 100%; }
     .c-sel-trigger {
-      height: 32px; width: 100%; padding: 0 28px 0 10px;
+      height: 32px; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; padding: 0 28px 0 10px;
       background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px;
       font: inherit; font-size: 12.5px; font-weight: 400;
       display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px;
@@ -89,7 +89,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     .c-sel-trigger:hover { border-color: var(--border-strong); background: var(--panel-hover); }
     .c-sel-trigger.open { border-color: var(--fg-muted); }
-    .c-sel-trigger-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .c-sel-trigger-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
     .c-sel-chev {
       position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
       width: 12px; height: 12px; color: var(--fg-muted); pointer-events: none; transition: transform 0.14s ease;
@@ -109,15 +109,18 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .c-sel-menu {
       position: fixed; z-index: 120; display: none;
       background: var(--panel); color: var(--fg); border: 1px solid var(--border-strong);
-      border-radius: 8px; padding: 4px; min-width: 170px; max-height: 280px; overflow-y: auto;
+      border-radius: 8px; padding: 4px; min-width: 160px; max-width: calc(100vw - 16px); max-height: 280px;
+      overflow-x: hidden; overflow-y: auto;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
     }
     .c-sel-menu.open { display: block; }
     .c-sel-opt {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      width: 100%; padding: 6px 9px; border-radius: 5px; border: none; background: transparent;
+      width: 100%; min-width: 0; padding: 6px 9px; border-radius: 5px; border: none; background: transparent;
       color: var(--fg); font: inherit; font-size: 12.5px; font-weight: 400; text-align: left; cursor: pointer;
+      overflow-x: hidden; text-overflow: ellipsis;
     }
+    .c-sel-opt > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .c-sel-opt:hover { background: var(--panel-hover); }
     .c-sel-opt.active { background: var(--subtle); font-weight: 500; }
     .c-sel-chk { width: 13px; height: 13px; flex-shrink: 0; color: var(--ok); opacity: 0; }
@@ -1002,7 +1005,8 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     :root[data-theme="dark"] .pill-warn { color: #fbbf24; background: rgba(245,158,11,0.16); }
     .pill-err { color: #b91c1c; background: rgba(220,38,38,0.09); }
     :root[data-theme="dark"] .pill-err { color: #f87171; background: rgba(239,68,68,0.16); }
-    .sig-row { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; min-height: 19px; overflow: hidden; }
+    .sig-row { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-height: 19px; max-width: 100%; overflow: hidden; }
+    .sig-row .pill { padding: 1px 5px; }
     .conv-hash-chip {
       display: inline-flex; align-items: center; padding: 0 6px 0 5px; height: 18px;
       border-radius: 4px; border: 1px solid var(--border); background: var(--subtle);
@@ -1039,10 +1043,11 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       color: #93c5fd; background: rgba(59,130,246,0.18); border-color: rgba(147,197,253,0.36);
     }
     .ctx-meter {
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 1px 7px 1px 5px; border-radius: 99px;
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 1px 6px 1px 4px; border-radius: 99px;
       background: var(--subtle);
       font-size: 11px; font-weight: 500; color: var(--fg-muted); line-height: 1.45;
+      flex-shrink: 0;
     }
     .ctx-meter.warn { color: var(--warn); }
     .ctx-meter.err { color: var(--err); }
@@ -1525,7 +1530,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .setting-subrow {
       padding-left: 34px;
       background: var(--subtle);
-      max-height: 160px;
+      max-height: 320px;
       overflow: hidden;
       transition: max-height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, padding-top 0.2s ease, padding-bottom 0.2s ease, border-color 0.18s ease;
     }
@@ -1540,7 +1545,8 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     @media (prefers-reduced-motion: reduce) {
       .adv-collapse-chev, .adv-collapse-summary, .setting-subrow { transition: none; }
     }
-    .setting-info h3 { font-size: 13px; font-weight: 500; margin-bottom: 2px; }
+    .setting-info { flex: 1 1 220px; min-width: 0; max-width: 100%; }
+    .setting-info h3 { font-size: 13px; font-weight: 500; margin-bottom: 2px; overflow-wrap: anywhere; }
     .setting-info p { font-size: 12px; color: var(--fg-muted); max-width: 640px; }
     .setting-hint {
       margin-top: 6px; padding: 6px 10px; border-radius: 6px; max-width: 640px;
@@ -1629,7 +1635,22 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       align-content: start;
       background: var(--bg);
     }
-    @media (max-width: 640px) { .ck-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) {
+      .ck-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .setting-row { gap: 10px 16px; }
+      .setting-info { flex: 1 1 180px; }
+      .setting-row .c-sel-wrap,
+      .setting-row select {
+        max-width: 100%;
+        min-width: 0 !important;
+        width: 100% !important;
+      }
+    }
+    @media (max-width: 520px) {
+      .setting-subrow { padding-left: 22px; }
+    }
     .ck-card {
       display: flex;
       align-items: center;
@@ -1708,8 +1729,11 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
       padding: 12px 14px; background: var(--subtle); border: 1px solid var(--border); border-radius: 6px;
     }
-    .kv-item span { display: block; font-size: 11px; color: var(--fg-muted); }
+    .kv-item > span { display: block; font-size: 11px; color: var(--fg-muted); }
     .kv-item strong { font-size: 12.5px; font-weight: 600; }
+    .kv-grid .pill:not(.pill-blue):not(.pill-ok):not(.pill-warn):not(.pill-err) {
+      background: var(--panel); border: 1px solid var(--border); color: var(--fg);
+    }
 
     /* Bottom-center floating Toast stack (Sonner monochrome style, never covers sticky table ops column) */
     .toast-stack {

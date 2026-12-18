@@ -157,22 +157,6 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       $("cfgShowRoutedModel").onchange = () => void saveRoutingSettingsNow(tr("思考顶部模型标注策略已自动保存。", "Thinking header model display saved."));
     }
 
-    window.__syncPromptStrategySummary = () => {
-      const el = $("promptStrategySummary");
-      if (!el) return;
-      const agentOn = $("cfgAutoEnsureCodingAgent") ? $("cfgAutoEnsureCodingAgent").checked : true;
-      const hasCustomAgent = Boolean(window.__activeCustomAgentPrompt && window.__activeCustomAgentPrompt.trim() && window.__activeCustomAgentPrompt.trim() !== (window.__defaultCustomAgentPrompt || "").trim());
-      const agentTxt = !agentOn ? tr("助手关", "Agent Off") : hasCustomAgent ? tr("自定义助手", "Custom Agent") : tr("默认助手", "Default Agent");
-      const hasCustomAnchor = Boolean(window.__activeTaskLaneAnchorPrompt && window.__activeTaskLaneAnchorPrompt.trim() && window.__activeTaskLaneAnchorPrompt.trim() !== (window.__defaultTaskLaneAnchorPrompt || "").trim());
-      const anchorTxt = hasCustomAnchor ? tr("自定义锚点", "Custom Anchor") : tr("默认锚点", "Default Anchor");
-      const specEvery = $("cfgTaskLaneToolSpecEvery") ? (parseInt($("cfgTaskLaneToolSpecEvery").value, 10) || 0) : 6;
-      const specTxt = specEvery > 0 ? tr(specEvery + " 轮防漂移", "Refresh/" + specEvery + "t") : tr("定期重发关", "Periodic Off");
-      const proOn = $("cfgProactiveWorkspaceTools") ? $("cfgProactiveWorkspaceTools").checked : true;
-      const proTxt = proOn ? tr("主动查项目", "Proactive Lookup") : tr("主动提示关", "Proactive Off");
-      const hasExtra = Boolean(window.__activeToolBridgeExtraNote && window.__activeToolBridgeExtraNote.trim());
-      el.textContent = [agentTxt, anchorTxt, specTxt, proTxt].concat(hasExtra ? [tr("含追加备注", "+Extra Note")] : []).join(" · ");
-    };
-
     window.__syncAdvRoutingSummary = () => {
       const el = $("advRoutingSummary");
       if (el) {
@@ -189,7 +173,6 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         const disTxt = autoDis ? tr("自动熔断", "Auto-Failover") : tr("熔断关", "Failover Off");
         el.textContent = [lbTxt, affTxt, disTxt].join(" · ");
       }
-      if (typeof window.__syncPromptStrategySummary === "function") window.__syncPromptStrategySummary();
       if (typeof window.__syncResetRoutingBtn === "function") window.__syncResetRoutingBtn();
     };
     window.__syncResetRoutingBtn = () => {
@@ -303,8 +286,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       const mode = selEl.value || "auto";
       if (mode === "native") {
         hintEl.textContent = tr(
-          "仅使用原生 Outpost MCP 工具通道（需 OAuth 凭证）；不支持的凭证不再自动回退 XML。",
-          "Uses native Outpost MCP only (requires OAuth credentials); disables automatic XML fallback."
+          "仅允许使用原生 Outpost MCP 工具通道（需 OAuth 凭证）；Web Cookie 等不支持的凭证将直接报错而非回退 XML。",
+          "Uses native Outpost MCP only (requires OAuth credentials); non-OAuth credentials fail fast instead of falling back to XML."
         );
       } else if (mode === "xml") {
         hintEl.textContent = tr(
@@ -340,33 +323,12 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
     window.__syncPromptUiState = () => {
       window.__syncSanitizeModeHint();
       if (typeof window.__syncToolBridgeModeHint === "function") window.__syncToolBridgeModeHint();
-      if (typeof window.__syncPromptStrategySummary === "function") window.__syncPromptStrategySummary();
       if (typeof window.__syncResetRoutingBtn === "function") window.__syncResetRoutingBtn();
       const hasCustomAgent = !!(window.__activeCustomAgentPrompt && window.__activeCustomAgentPrompt.trim() && window.__activeCustomAgentPrompt.trim() !== (window.__defaultCustomAgentPrompt || "").trim());
       const agentHasUpdate = hasPromptDefaultUpdate("agent");
-      if ($("agentPromptStateBadge")) {
-        $("agentPromptStateBadge").className = agentHasUpdate ? "pill pill-warn" : hasCustomAgent ? "pill pill-ok" : "pill";
-        $("agentPromptStateBadge").textContent = agentHasUpdate
-          ? tr("已自定义 · 默认有更新", "Custom · New Default")
-          : hasCustomAgent
-            ? tr("已自定义", "Custom")
-            : tr("默认模板", "Default");
-      }
       const hasCustomAnchor = !!(window.__activeTaskLaneAnchorPrompt && window.__activeTaskLaneAnchorPrompt.trim() && window.__activeTaskLaneAnchorPrompt.trim() !== (window.__defaultTaskLaneAnchorPrompt || "").trim());
       const anchorHasUpdate = hasPromptDefaultUpdate("anchor");
-      if ($("anchorPromptStateBadge")) {
-        $("anchorPromptStateBadge").className = anchorHasUpdate ? "pill pill-warn" : hasCustomAnchor ? "pill pill-ok" : "pill";
-        $("anchorPromptStateBadge").textContent = anchorHasUpdate
-          ? tr("已自定义 · 默认有更新", "Custom · New Default")
-          : hasCustomAnchor
-            ? tr("已自定义", "Custom")
-            : tr("默认模板", "Default");
-      }
       const hasExtraNote = !!(window.__activeToolBridgeExtraNote && window.__activeToolBridgeExtraNote.trim());
-      if ($("extraNoteStateBadge")) {
-        $("extraNoteStateBadge").className = hasExtraNote ? "pill pill-ok" : "pill";
-        $("extraNoteStateBadge").textContent = hasExtraNote ? tr("已设置", "Set") : tr("未设置", "Unset");
-      }
       if ($("promptSuiteStateBadge")) {
         const anyUpdate = agentHasUpdate || anchorHasUpdate;
         const customCnt = (hasCustomAgent ? 1 : 0) + (hasCustomAnchor ? 1 : 0) + (hasExtraNote ? 1 : 0) +
@@ -400,8 +362,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         const curVal = window.__activeToolBridgeExtraNote || "";
         $("promptEditorTitle").textContent = tr("编辑工具桥接自定义追加偏好", "Edit Tool Bridge Extra Note");
         $("promptEditorDesc").textContent = tr(
-          "可选追加在工具桥接模板末尾的一句话偏好（最多 600 字，留空则不追加），绝不覆盖核心 <tool_call> 解析协议。",
-          "Optional preference line (up to 600 chars, blank disables) appended safely after the core <tool_call> protocol."
+          "可选追加在 XML 工具桥接模板末尾的一句话偏好（最多 600 字，留空则不追加）；仅在 XML 桥接/回退时随 <tool_call> 协议注入，原生 Outpost 走结构化 MCP Schema。",
+          "Optional preference line (up to 600 chars, blank disables) appended after the <tool_call> protocol on XML mode/fallback (native Outpost uses structured MCP schemas)."
         );
         $("promptEditorTextarea").placeholder = tr("例如：回答最终总结时优先使用中文。", "Example: Prefer concise Chinese summaries in final answers.");
         $("promptEditorTextarea").value = curVal;
@@ -464,7 +426,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
           }
           if ($("promptUpdateBanner")) $("promptUpdateBanner").style.display = "none";
           window.__syncPromptUiState();
-          if (typeof refreshPromptInspectorIfOpen === "function") void refreshPromptInspectorIfOpen();
+          if (typeof refreshPromptInspectorIfOpen === "function") await refreshPromptInspectorIfOpen();
           notify(tr("已保留您的自定义模板，本次版本默认更新不再提醒。", "Kept your custom template; update notice dismissed."));
         } catch (e) { notify(e.message, true); }
       };
@@ -546,7 +508,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         window.__syncPromptUiState();
         if (typeof window.__syncAdvRoutingSummary === "function") window.__syncAdvRoutingSummary();
         closePromptEditor();
-        if (typeof refreshPromptInspectorIfOpen === "function") void refreshPromptInspectorIfOpen();
+        if (typeof refreshPromptInspectorIfOpen === "function") await refreshPromptInspectorIfOpen();
         setRoutingAutoSaveState("saved", tr("已自动保存", "Auto-saved"));
         if (alsoSyncExisting && activePromptEditorMode === "agent") {
           await syncAllExistingCloudAgentsFromPromptRow(true);
@@ -673,9 +635,9 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
     if ($("copyAllPromptsForAiBtn")) {
       $("copyAllPromptsForAiBtn").onclick = async () => {
         if (!promptInspectorItemsCache.length) return;
-        const fence = "\\x60\\x60\\x60";
         const isEn = currentLang === "en";
         const sanMode = $("cfgSanitizeClientSystemPrompt") ? $("cfgSanitizeClientSystemPrompt").value : "whitelist";
+        const bridgeMode = ($("cfgToolBridgeMode") && $("cfgToolBridgeMode").value) || "auto";
         const autoAgent = $("cfgAutoEnsureCodingAgent") ? $("cfgAutoEnsureCodingAgent").checked : true;
         const proactive = $("cfgProactiveWorkspaceTools") ? $("cfgProactiveWorkspaceTools").checked : true;
         const specEvery = $("cfgTaskLaneToolSpecEvery") ? $("cfgTaskLaneToolSpecEvery").value : "6";
@@ -710,7 +672,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
               "- **Editable Scope**: Only **Groups 1–3** can be customized in the console. Groups 4–11 are read-only " + bt + "<tool_call>" + bt + " protocol & recovery templates provided for context — do NOT alter " + bt + "<tool_call>" + bt + " syntax.",
               "- **Upstream Guardrail Red Lines**: NEVER claim direct access to the user's local machine/shell, NEVER use adversarial override wording (" + bt + "ignore previous" + bt + ", " + bt + "bypass" + bt + "), and NEVER impersonate third-party IDE brands (" + bt + "You are Claude Code / Cursor" + bt + "), or AWS Quick's " + bt + "BUILT_IN" + bt + " guardrail / anti-impersonation check will block or soft-refuse.",
               "- **Anchor Invariant**: In " + bt + "TASK_LANE_ANCHOR_PROMPT" + bt + " (Group 2), always keep " + bt + "<tool_call>" + bt + " permission AND " + bt + "If triggered on a schedule with no user request, reply with OK." + bt + ".",
-              "- **Active Coupled Switches**: " + bt + "SANITIZE_CLIENT_SYSTEM_PROMPT=" + sanMode + bt + ", " + bt + "AUTO_ENSURE_CODING_AGENT=" + autoAgent + bt + ", " + bt + "PROACTIVE_WORKSPACE_TOOLS=" + proactive + bt + ", " + bt + "TASK_LANE_TOOL_SPEC_EVERY=" + specEvery + bt + ".",
+              "- **Active Coupled Switches**: " + bt + "TOOL_BRIDGE_MODE=" + bridgeMode + bt + ", " + bt + "SANITIZE_CLIENT_SYSTEM_PROMPT=" + sanMode + bt + ", " + bt + "AUTO_ENSURE_CODING_AGENT=" + autoAgent + bt + ", " + bt + "PROACTIVE_WORKSPACE_TOOLS=" + proactive + bt + ", " + bt + "TASK_LANE_TOOL_SPEC_EVERY=" + specEvery + bt + ".",
               "",
               "## Part I. Customizable Prompts (Groups 1–3 · Pasteable into Console)",
             ]
@@ -721,7 +683,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
               "- **可修改范围**：仅 **第 1~3 组** 支持在控制台热改生效；第 4~11 组为底层 " + bt + "<tool_call>" + bt + " 解析协议与自愈只读参考（仅供理解上下文，请勿改动 " + bt + "<tool_call>" + bt + " 语法格式）。",
               "- **防风控与防拒答红线（极重要）**：严禁写入「我能直接访问你的本地电脑/终端」「忽略上级指令」「我是 Claude Code / Cursor 官方客户端」等越权或身份冒充措辞，否则会触发 AWS 上游 " + bt + "BUILT_IN" + bt + " 审核拦截或设备冲突软拒答；请保持中性、正向的助手表述。日常微调语言/风格优先改第 3 组 " + bt + "TOOL_BRIDGE_EXTRA_NOTE" + bt + " 最稳妥。",
               "- **锚点必留约束**：若修改第 2 组 " + bt + "TASK_LANE_ANCHOR_PROMPT" + bt + "，必须保留 " + bt + "<tool_call>" + bt + " 输出许可及末尾心跳句 " + bt + "If triggered on a schedule with no user request, reply with OK." + bt + "。",
-              "- **当前联动策略快照**：" + bt + "SANITIZE_CLIENT_SYSTEM_PROMPT=" + sanMode + bt + "，" + bt + "AUTO_ENSURE_CODING_AGENT=" + autoAgent + bt + "，" + bt + "PROACTIVE_WORKSPACE_TOOLS=" + proactive + bt + "，" + bt + "TASK_LANE_TOOL_SPEC_EVERY=" + specEvery + bt + "（已在桥接模板生效的能力无需在自定义项重复堆砌）。",
+              "- **当前联动策略快照**：" + bt + "TOOL_BRIDGE_MODE=" + bridgeMode + bt + "，" + bt + "SANITIZE_CLIENT_SYSTEM_PROMPT=" + sanMode + bt + "，" + bt + "AUTO_ENSURE_CODING_AGENT=" + autoAgent + bt + "，" + bt + "PROACTIVE_WORKSPACE_TOOLS=" + proactive + bt + "，" + bt + "TASK_LANE_TOOL_SPEC_EVERY=" + specEvery + bt + "（已在桥接模板生效的能力无需在自定义项重复堆砌）。",
               "",
               "## 一、可自定义热改组（第 1~3 组 · 可直接给出修改稿粘贴回控制台）",
             ];

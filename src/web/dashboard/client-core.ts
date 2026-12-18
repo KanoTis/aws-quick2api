@@ -320,7 +320,10 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       return fmt(v);
     }
     function renderModePillHtml(mode) {
-      if (mode === "warm_incremental" || mode === "parked_tool_resume") {
+      if (mode === "parked_tool_resume") {
+        return '<span class="pill pill-blue">' + esc(tr("同连接续传", "Tool Resume")) + '</span>';
+      }
+      if (mode === "warm_incremental") {
         return '<span class="pill pill-blue">' + esc(tr("增量复用", "Incremental")) + '</span>';
       }
       if (mode === "incognito") {
@@ -950,30 +953,90 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         : (ctxWin > 0 && ctxTot > 0 ? Math.round((ctxTot / ctxWin) * 1000) / 10 : null);
 
       const sigItems = [];
-      if (ctxPct != null && Number.isFinite(ctxPct) && (ctxWin > 0 || ctxTot > 0)) {
+      let sigUsedPx = 0;
+      const SIG_GAP_PX = 4;
+      const SIG_BUDGET_PX = 242;
+      const SIG_PLUS_PX = 24;
+      const estSigPillPx = (txt) => {
+        let w = 10;
+        const s = String(txt || "");
+        for (let i = 0; i < s.length; i++) {
+          const c = s.charCodeAt(i);
+          const ch = s[i];
+          if (c >= 0x4e00 && c <= 0x9fff) w += 10.8;
+          else if (ch === " " || ch === "·" || ch === "i" || ch === "l" || ch === "t" || ch === "I") w += 3.5;
+          else if (ch === "×" || ch === "→" || ch === "m" || ch === "w" || ch === "M" || ch === "W") w += 7.6;
+          else if (c >= 65 && c <= 90) w += 6.9;
+          else w += 5.7;
+        }
+        return Math.ceil(w);
+      };
+      const hasCtxMeter = Boolean(ctxPct != null && Number.isFinite(ctxPct) && (ctxWin > 0 || ctxTot > 0));
+      if (hasCtxMeter) {
         const displayPct = Math.min(100, Math.max(0, ctxPct));
         const lvl = displayPct >= 80 ? " err" : displayPct >= 65 ? " warn" : "";
         const ringCirc = 34.56;
         const clampedPct = Math.min(100, Math.max(2, displayPct));
         const ringOffset = (ringCirc * (1 - clampedPct / 100)).toFixed(2);
-        const ctxTitle = tr("上下文窗口占用 ", "Context Window ") + displayPct.toFixed(1) + "%" + (ctxWin > 0 ? (" / " + fmtCtxWinShort(ctxWin)) : "") + (ctxTot > 0 ? (" (" + fmt(ctxTot) + " tokens)") : "") + (displayPct >= 80 ? tr(" · 建议新开线程", " · Consider new thread") : "");
+        const pctStr = displayPct.toFixed(1) + "%";
+        const ctxTitle = tr("上下文窗口占用 ", "Context Window ") + pctStr + (ctxWin > 0 ? (" / " + fmtCtxWinShort(ctxWin)) : "") + (ctxTot > 0 ? (" (" + fmt(ctxTot) + " tokens)") : "") + (displayPct >= 80 ? tr(" · 建议新开线程", " · Consider new thread") : "");
         sigItems.push(
           '<span class="ctx-meter mono' + lvl + '" title="' + esc(ctxTitle) + '">' +
             '<svg class="ctx-ring" viewBox="0 0 16 16" aria-hidden="true">' +
               '<circle class="ctx-ring-bg" cx="8" cy="8" r="5.5"/>' +
               '<circle class="ctx-ring-fg" cx="8" cy="8" r="5.5" stroke-dasharray="34.56" stroke-dashoffset="' + ringOffset + '" transform="rotate(-90 8 8)"/>' +
             '</svg>' +
-            '<span>' + displayPct.toFixed(1) + '%</span>' +
+            '<span>' + pctStr + '</span>' +
           '</span>'
         );
+        sigUsedPx = 10 + 13 + 4 + Math.ceil(pctStr.length * 6.8);
       }
-      if (row.emittedToolCallsCount > 0) {
-        const callTip = tr("本轮实际调用 " + row.emittedToolCallsCount + " 次工具" + (row.toolCount > 0 ? ("（共挂载 " + row.toolCount + " 个）") : ""), "Invoked " + row.emittedToolCallsCount + " tool(s) this turn" + (row.toolCount > 0 ? (" (" + row.toolCount + " attached)") : ""));
-        sigItems.push('<span class="pill" title="' + esc(callTip) + '">' + esc(tr("调用 ×", "Calls ×")) + row.emittedToolCallsCount + '</span>');
+
+      const pillCandidates = [];
+      const nTools = Number(row.emittedToolCallsCount || 0);
+      const hasPreload = typeof row.preloadMs === "number" && Number.isFinite(row.preloadMs) && row.preloadMs >= 0;
+      const callTip = nTools > 0
+        ? tr("本轮实际调用 " + nTools + " 次工具" + (row.toolCount > 0 ? ("（共挂载 " + row.toolCount + " 个）") : ""), "Invoked " + nTools + " tool(s) this turn" + (row.toolCount > 0 ? (" (" + row.toolCount + " attached)") : ""))
+        : "";
+      if (nTools > 0 && row.toolBridge === "native_outpost") {
+        const bridgeTip = tr("原生 Outpost", "Native Outpost") + (hasPreload ? (" · " + Math.round(row.preloadMs) + "ms") : "");
+        pillCandidates.push({
+          cls: "pill pill-blue",
+          text: tr("Outpost ×", "Outpost ×") + nTools,
+          tip: bridgeTip + " · " + callTip,
+          isWarn: false,
+        });
+      } else if (nTools > 0 && row.toolBridge === "xml") {
+        pillCandidates.push({
+          cls: "pill pill-blue",
+          text: tr("XML ×", "XML ×") + nTools,
+          tip: tr("XML 桥接", "XML Bridge") + " · " + callTip,
+          isWarn: false,
+        });
+      } else if (nTools > 0) {
+        pillCandidates.push({
+          cls: "pill",
+          text: tr("工具 ×", "Calls ×") + nTools,
+          tip: callTip,
+          isWarn: false,
+        });
+      } else if (row.toolBridge === "native_outpost") {
+        const bridgeTip = tr("原生 Outpost", "Native Outpost") + (hasPreload ? (" · " + Math.round(row.preloadMs) + "ms") : "");
+        pillCandidates.push({
+          cls: "pill pill-blue",
+          text: "Outpost",
+          tip: bridgeTip,
+          isWarn: false,
+        });
+      } else if (row.toolBridge === "xml") {
+        pillCandidates.push({
+          cls: "pill",
+          text: "XML",
+          tip: tr("XML 桥接", "XML Bridge"),
+          isWarn: false,
+        });
       }
-      if (row.hasThinking) sigItems.push('<span class="pill">' + esc(tr("思考", "Think") + (row.thinkingEffort && row.thinkingEffort !== "off" ? " " + row.thinkingEffort : "")) + '</span>');
-      if (row.warmFallbackToCold) sigItems.push('<span class="pill pill-warn">' + esc(tr("热转冷", "Warm→Cold")) + '</span>');
-      if (row.usedDefaultSystemAgent) sigItems.push('<span class="pill pill-warn">' + esc(tr("未绑Agent", "Default Agent")) + '</span>');
+
       if (Array.isArray(row.recoveryEvents) && row.recoveryEvents.length > 0) {
         const recLabels = {
           oob_archive_retry: tr("长文本转附件重试", "Long-text OOB archive retry"),
@@ -988,10 +1051,78 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           oauth_refresh_retry: tr("OAuth 过期原地刷新重试", "OAuth 401 refresh retry"),
           conn_limit_retry: tr("单号并发上限清连重试", "Conn-limit eviction retry"),
           single_slot_transient_retry: tr("单号瞬断自愈重试", "Single-slot transient retry"),
-          skill_preload_retry: tr("技能预加载重试", "Skill Preload Retry"),
+          skill_preload_retry: tr("技能预加载重试", "Skill preload retry"),
         };
         const recTip = tr("本轮触发自愈/重试：", "Recovery events: ") + row.recoveryEvents.map((ev) => recLabels[ev] || String(ev)).join(" · ");
-        sigItems.push('<span class="pill pill-warn" title="' + esc(recTip) + '">' + esc(tr("自愈 ×", "Recovery ×") + row.recoveryEvents.length) + '</span>');
+        pillCandidates.push({
+          cls: "pill pill-warn",
+          text: tr("自愈 ×", "Recovery ×") + row.recoveryEvents.length,
+          tip: recTip,
+          isWarn: true,
+        });
+      }
+      if (row.warmFallbackToCold) {
+        pillCandidates.push({
+          cls: "pill pill-warn",
+          text: tr("热转冷", "Warm→Cold"),
+          tip: tr("热会话失效回退冷重放", "Warm thread fell back to cold replay"),
+          isWarn: true,
+        });
+      }
+      if (row.usedDefaultSystemAgent) {
+        pillCandidates.push({
+          cls: "pill pill-warn",
+          text: tr("未绑Agent", "Default Agent"),
+          tip: tr("未绑定自定义智能体（回落默认 SYSTEM 助手）", "No custom Agent bound (default SYSTEM assistant)"),
+          isWarn: true,
+        });
+      }
+      if (row.hasThinking) {
+        const effRaw = row.thinkingEffort && row.thinkingEffort !== "off" ? String(row.thinkingEffort) : "";
+        const effShort = effRaw === "medium" ? "med" : effRaw;
+        const priorCount = sigItems.length + pillCandidates.length;
+        const thinkText = priorCount >= 3
+          ? tr("思考", "Think")
+          : (effShort ? (tr("思考·", "Think·") + effShort) : tr("思考", "Think"));
+        const thinkTip = tr("思考模式", "Thinking") + (effRaw ? (" (" + effRaw + ")") : "");
+        pillCandidates.push({
+          cls: "pill",
+          text: thinkText,
+          tip: thinkTip,
+          isWarn: false,
+        });
+      }
+
+      const maxPillsAfterCtx = hasCtxMeter ? 3 : 4;
+      let keptCount = 0;
+      for (let i = 0; i < pillCandidates.length; i++) {
+        const cand = pillCandidates[i];
+        const candW = estSigPillPx(cand.text);
+        const isLast = i === pillCandidates.length - 1;
+        const nextUsed = sigUsedPx + (sigItems.length > 0 ? SIG_GAP_PX : 0) + candW;
+        if (isLast) {
+          if (keptCount < maxPillsAfterCtx && nextUsed <= SIG_BUDGET_PX) {
+            sigItems.push('<span class="' + cand.cls + '"' + (cand.tip ? ' title="' + esc(cand.tip) + '"' : '') + '>' + esc(cand.text) + '</span>');
+            sigUsedPx = nextUsed;
+            keptCount++;
+          } else {
+            break;
+          }
+        } else {
+          if (keptCount + 1 < maxPillsAfterCtx && nextUsed + SIG_GAP_PX + SIG_PLUS_PX <= SIG_BUDGET_PX) {
+            sigItems.push('<span class="' + cand.cls + '"' + (cand.tip ? ' title="' + esc(cand.tip) + '"' : '') + '>' + esc(cand.text) + '</span>');
+            sigUsedPx = nextUsed;
+            keptCount++;
+          } else {
+            break;
+          }
+        }
+      }
+      if (keptCount < pillCandidates.length) {
+        const extra = pillCandidates.slice(keptCount);
+        const anyWarn = extra.some((p) => p.isWarn);
+        const extraTip = extra.map((p) => p.tip ? (p.text + ": " + p.tip) : p.text).join(" · ");
+        sigItems.push('<span class="pill' + (anyWarn ? ' pill-warn' : '') + '" title="' + esc(extraTip) + '">+' + extra.length + '</span>');
       }
 
       const ctxSubParts = [];
@@ -1037,7 +1168,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           '<div class="acct-cell-name" title="' + esc(acctTitle) + '">' + esc(acctTitle) + '</div>' +
           (acctMetaParts.length ? '<div class="cell-meta-line">' + acctMetaParts.join('<span class="meta-dot">·</span>') + '</div>' : '') +
         '</div></td>' +
-        '<td style="max-width:260px;white-space:normal;">' + ctxCellInner + '</td>' +
+        '<td style="max-width:268px;white-space:normal;">' + ctxCellInner + '</td>' +
         renderLatencyCellHtml(row.ttftMs, row.durationMs) +
         renderTokenCellHtml(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens) +
       '</tr>';
@@ -1078,6 +1209,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           r.outputChars > 0 ||
           r.toolCount > 0 ||
           r.emittedToolCallsCount > 0 ||
+          r.toolBridge ||
           r.hasThinking
         );
         return buildRequestLogRowHtml({
@@ -1100,10 +1232,12 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           usedProxy: Boolean(r.usedProxy),
           accountGroup: r.accountGroup,
           accountFailoverCount: Number(r.accountFailoverCount || 0),
-          contextWindow: Number(r.contextWindow || 0),
+          contextWindow: Number(r.contextWindow || r.contextWindowTokens || 0),
           contextPercent: typeof r.contextPercent === "number" ? r.contextPercent : null,
           emittedToolCallsCount: Number(r.emittedToolCallsCount || 0),
           toolCount: Number(r.toolCount || 0),
+          toolBridge: r.toolBridge || "",
+          preloadMs: r.preloadMs ?? null,
           hasThinking: Boolean(r.hasThinking),
           thinkingEffort: r.thinkingEffort,
           warmFallbackToCold: Boolean(r.warmFallbackToCold),
@@ -1804,14 +1938,21 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       window.__taskLaneAnchorPromptBaseHash = settings.taskLaneAnchorPromptBaseHash || "";
       window.__activeToolBridgeExtraNote = settings.toolBridgeExtraNote || "";
       if ($("cfgTaskLaneToolSpecEvery")) {
-        const specVal = typeof settings.taskLaneToolSpecEvery === "number" ? String(settings.taskLaneToolSpecEvery) : "6";
+        const everyVal = typeof settings.taskLaneToolSpecEvery === "number" ? settings.taskLaneToolSpecEvery : 6;
+        const specVal = String(everyVal);
         const sel = $("cfgTaskLaneToolSpecEvery");
         if (!Array.from(sel.options).some((o) => o.value === specVal)) {
           const opt = document.createElement("option");
           opt.value = specVal;
-          opt.textContent = specVal === "0" ? tr("关闭定期重发（仅漂移时补发）", "Periodic Off (Drift Only)") : tr("每 " + specVal + " 轮重发", "Every " + specVal + " Turns");
+          opt.dataset.customTurns = String(everyVal);
           sel.appendChild(opt);
         }
+        Array.from(sel.options).forEach((o) => {
+          const cv = o.dataset && o.dataset.customTurns;
+          if (cv !== undefined && cv !== "") {
+            o.textContent = cv === "0" ? tr("关闭定期重发（仅漂移时补发）", "Periodic Off (Drift Only)") : tr("每 " + cv + " 轮重发", "Every " + cv + " Turns");
+          }
+        });
         sel.value = specVal;
         syncSelectUi(sel);
       }

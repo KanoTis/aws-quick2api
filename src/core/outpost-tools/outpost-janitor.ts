@@ -114,6 +114,7 @@ export interface OutpostJanitorSweepSummary {
   scannedAccounts: number;
   removedCount: number;
   abortedOnError: boolean;
+  failedAccounts?: number;
 }
 
 export class OutpostJanitor {
@@ -181,6 +182,7 @@ export class OutpostJanitor {
 
     let scannedAccounts = 0;
     let removedCount = 0;
+    let failedAccounts = 0;
     let abortedOnError = false;
 
     try {
@@ -233,10 +235,28 @@ export class OutpostJanitor {
               await sleepWithAbort(this.rateLimitDelayMs, ac.signal);
             }
           }
-        } catch {
-          // Stop sweep cleanly on 429 or any upstream/network error without spamming.
-          abortedOnError = true;
-          break;
+        } catch (err) {
+          if (this.disposed || ac.signal.aborted) {
+            abortedOnError = true;
+            break;
+          }
+          failedAccounts += 1;
+          const httpStatus =
+            (err as { httpStatus?: number; status?: number } | undefined)?.httpStatus ??
+            (err as { status?: number } | undefined)?.status;
+          const msg = err instanceof Error ? err.message : String(err ?? "");
+          const isRateLimited =
+            httpStatus === 429 || /\b429\b|TooManyRequests|Throttling|rate\s*limit/i.test(msg);
+          if (isRateLimited) {
+            const delayMs = this.rateLimitDelayMs > 0 ? Math.max(this.rateLimitDelayMs, 250) : 10;
+            try {
+              await sleepWithAbort(delayMs, ac.signal);
+            } catch {
+              abortedOnError = true;
+              break;
+            }
+          }
+          continue;
         }
       }
     } finally {
@@ -249,7 +269,7 @@ export class OutpostJanitor {
       this.running = false;
     }
 
-    return { scannedAccounts, removedCount, abortedOnError };
+    return { scannedAccounts, removedCount, abortedOnError, failedAccounts };
   }
 
   dispose(): void {
