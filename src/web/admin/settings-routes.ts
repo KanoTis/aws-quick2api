@@ -337,10 +337,10 @@ export async function tryHandleAdminSettingsRoutes(
         id: "task_anchor",
         category: "editable",
         editorMode: "anchor",
-        titleZh: "Opus 5.5 定时锚点指令",
-        titleEn: "Opus 5.5 Scheduled Anchor Prompt",
-        descZh: "Opus 5.5 task_stream 通道的高信任 prompt_override，修改后下次请求自动原地热升级。",
-        descEn: "High-trust prompt_override on the Opus 5.5 scheduled anchor; auto-upgrades in-place on next request.",
+        titleZh: "任务流定时锚点指令",
+        titleEn: "Task Lane Scheduled Anchor Prompt",
+        descZh: "任务流（task_stream）通道的高信任 prompt_override（实际底层模型由 AWS Quick 动态路由），修改后下次请求自动原地热升级。",
+        descEn: "High-trust prompt_override on the task_stream scheduled anchor (actual served model is dynamically routed by AWS Quick); auto-upgrades in-place on next request.",
         envKey: "TASK_LANE_ANCHOR_PROMPT",
         customized: customAnchorActive,
         hasDefaultUpdate: Boolean(customAnchorActive && s.taskLaneAnchorPromptBaseHash && s.taskLaneAnchorPromptBaseHash !== defAnchorHash),
@@ -379,8 +379,8 @@ export async function tryHandleAdminSettingsRoutes(
       mkItem({
         id: "warm_task_reminder",
         category: "protocol",
-        titleZh: "Opus 5.5 热续聊防漂移紧凑索引",
-        titleEn: "Opus 5.5 Warm-Turn Compact Tool Index",
+        titleZh: "任务流热续聊防漂移紧凑索引",
+        titleEn: "Task Lane Warm-Turn Compact Tool Index",
         descZh: s.taskLaneToolSpecEvery > 0
           ? `热续聊中间轮发送的紧凑工具索引（每 ${s.taskLaneToolSpecEvery} 轮或漂移时自动重发完整 Schema）。`
           : "热续聊中间轮发送的紧凑工具索引（已关闭定期重发，仅检测到漂移或拒答时重发完整 Schema）。",

@@ -116,8 +116,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
           $("taskLaneStatefulRow").setAttribute("aria-hidden", wantOn ? "false" : "true");
         }
         await saveRoutingSettingsNow(wantOn
-          ? tr("已热启用 Opus 5.5 通道（quick-opus55）并自动保存。", "Opus 5.5 task lane enabled & saved (hot-applied).")
-          : tr("已热关闭 Opus 5.5 通道，已切回原版反代模式。", "Opus 5.5 task lane disabled (reverted to cloud lane)."));
+          ? tr("已热启用实验性任务流通道（quick-opus55，底层模型由 AWS Quick 动态决定）并自动保存。", "Experimental task lane (quick-opus55; dynamically routed by AWS Quick) enabled & saved.")
+          : tr("已热关闭实验性任务流通道，已切回标准 Cloud 通道。", "Experimental task lane disabled (reverted to standard cloud lane)."));
         if (typeof loadModelsCatalog === "function") void loadModelsCatalog(false);
       };
     }
@@ -125,8 +125,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       $("cfgTaskLaneStateful").onchange = () => {
         const wantOn = $("cfgTaskLaneStateful").checked;
         void saveRoutingSettingsNow(wantOn
-          ? tr("Opus 5.5 已切换为热持续会话（闲置自动硬清）。", "Opus 5.5 set to stateful warm sessions (auto-purge on idle).")
-          : tr("Opus 5.5 已切换为单轮无痕模式（每轮用完即硬清）。", "Opus 5.5 set to stateless mode (auto-purge every turn)."));
+          ? tr("任务流通道已切换为热持续会话（闲置自动硬清）。", "Task lane set to stateful warm sessions (auto-purge on idle).")
+          : tr("任务流通道已切换为单轮无痕模式（每轮用完即硬清）。", "Task lane set to stateless mode (auto-purge every turn)."));
       };
     }
     if ($("cfgAutoEnsureCodingAgent")) {
@@ -388,10 +388,10 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       if (activePromptEditorMode === "anchor") {
         const defVal = window.__defaultTaskLaneAnchorPrompt || "";
         const curVal = window.__activeTaskLaneAnchorPrompt || "";
-        $("promptEditorTitle").textContent = tr("编辑 Opus 5.5 定时锚点指令", "Edit Opus 5.5 Anchor Prompt");
+        $("promptEditorTitle").textContent = tr("编辑任务流定时锚点指令", "Edit Task Lane Anchor Prompt");
         $("promptEditorDesc").textContent = tr(
-          "写入 Opus 5.5 定时锚点（q2a-opus-anchor）的高信任 prompt_override；建议保留 <tool_call> 授权与定时触发回 OK（留空或恢复默认将使用内置模板）。",
-          "High-trust prompt_override for the Opus 5.5 scheduled anchor; keep <tool_call> authorization and schedule OK reply (blank or reset uses built-in)."
+          "写入任务流通道定时锚点（q2a-opus-anchor）的高信任 prompt_override；建议保留 <tool_call> 授权与定时触发回 OK（留空或恢复默认将使用内置模板）。",
+          "High-trust prompt_override for the task-lane scheduled anchor (q2a-opus-anchor); keep <tool_call> authorization and schedule OK reply (blank or reset uses built-in)."
         );
         $("promptEditorTextarea").placeholder = "";
         $("promptEditorTextarea").maxLength = 2000;

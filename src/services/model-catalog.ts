@@ -25,72 +25,79 @@ export function filterTaskLaneModels<T extends { id: string }>(models: T[], runt
 export const AWS_QUICK_MODELS: SDKModel[] = [
   {
     id: "quick-fast",
-    name: "AWS Quick Fast (Haiku 5.5 / GPT Luna)",
-    displayName: "Quick Fast (Haiku)",
-    description: "Fastest option for everyday tasks (dynamically routed by AWS Quick — typically Haiku 5.5)",
+    name: "AWS Quick Fast",
+    displayName: "Quick Fast",
+    description:
+      "Fastest option for everyday tasks (dynamically routed by AWS Quick; historically Haiku-class — verify actual served model in Trace logs or live probes)",
     agentMode: "fast",
     thinkingEffort: "off",
     parameters: [],
   },
   {
     id: "quick-balanced",
-    name: "AWS Quick Balanced (Sonnet 5.5 / GPT Terra)",
-    displayName: "Quick Balanced (Sonnet)",
-    description: "Balanced speed and depth (dynamically routed by AWS Quick — typically Sonnet 5.5; supports reasoning)",
+    name: "AWS Quick Balanced",
+    displayName: "Quick Balanced",
+    description:
+      "Balanced speed and depth (dynamically routed by AWS Quick; historically Sonnet-class — verify live model in Trace logs; supports reasoning)",
     agentMode: "balanced",
     thinkingEffort: "off",
     parameters: [{ id: "effort", values: ["off", "low", "medium", "high", "max"] }],
   },
   {
     id: "quick-balanced-think",
-    name: "AWS Quick Balanced Think (Sonnet 5.5)",
-    displayName: "Quick Balanced Think (Sonnet)",
-    description: "Balanced mode with reasoning enabled by default (dynamically routed by AWS Quick — typically Sonnet 5.5)",
+    name: "AWS Quick Balanced Think",
+    displayName: "Quick Balanced Think",
+    description:
+      "Balanced mode with reasoning enabled by default (dynamically routed by AWS Quick; historically Sonnet-class — verify live model in Trace logs)",
     agentMode: "balanced",
     thinkingEffort: "medium",
     parameters: [{ id: "effort", values: ["low", "medium", "high", "max"] }],
   },
   {
     id: "quick-smart",
-    name: "AWS Quick Smart (Sonnet 5 / Opus 5.5 Dynamic)",
-    displayName: "Quick Smart (Sonnet 5 / Opus)",
-    description: "Deeper reasoning and highest quality (dynamically routed by AWS Quick — currently lands on Sonnet 5 or Opus 5.5 depending on AWS upstream routing; supports reasoning)",
+    name: "AWS Quick Smart",
+    displayName: "Quick Smart",
+    description:
+      "Deeper reasoning and higher quality (dynamically routed by AWS Quick based on account tier and upstream policy — verify live model in Trace logs; supports reasoning)",
     agentMode: "smart",
     thinkingEffort: "off",
     parameters: [{ id: "effort", values: ["off", "low", "medium", "high", "max"] }],
   },
   {
     id: "quick-smart-think",
-    name: "AWS Quick Smart Think (Sonnet 5 / Opus 5.5 Dynamic)",
-    displayName: "Quick Smart Think (Sonnet 5 / Opus)",
-    description: "Smart mode with high reasoning enabled by default (dynamically routed by AWS Quick — currently lands on Sonnet 5 or Opus 5.5 depending on AWS upstream routing)",
+    name: "AWS Quick Smart Think",
+    displayName: "Quick Smart Think",
+    description:
+      "Smart mode with high reasoning enabled by default (dynamically routed by AWS Quick based on account tier and upstream policy — verify live model in Trace logs)",
     agentMode: "smart",
     thinkingEffort: "high",
     parameters: [{ id: "effort", values: ["low", "medium", "high", "max"] }],
   },
   {
     id: "quick-advanced",
-    name: "AWS Quick Advanced (Opus Max)",
+    name: "AWS Quick Advanced",
     displayName: "Quick Advanced",
-    description: "Advanced mode with always-on deep reasoning (requires Advanced entitlement)",
+    description:
+      "Advanced mode with always-on deep reasoning (requires Advanced entitlement; actual served model is dynamically routed by AWS Quick)",
     agentMode: "advanced",
     thinkingEffort: "high",
     parameters: [{ id: "effort", values: ["low", "medium", "high", "max"] }],
   },
   // ---- Experimental Task Lane (`task_stream` scope via `scheduled-*` threads) --------
   // Opt-in (disabled by default via `TASK_LANE_ENABLED=false`). Uses `agent_mode: "smart"`
-  // over AWS Quick's `task_stream` scope (`scheduled-<anchor-agent-id>--<suffix>`), where
-  // upstream currently tends to route to `us.anthropic.claude-opus-5-5` (actual served model
-  // is determined by AWS Quick server-side routing policy). Requires one visible scheduled
-  // anchor agent per OAuth account (auto-created on demand).
+  // over AWS Quick's `task_stream` scope (`scheduled-<anchor-agent-id>--<suffix>`).
+  // Historically routed to `us.anthropic.claude-opus-5-5` prior to AWS Quick's Dec 2026
+  // routing change; actual served model is dynamically controlled by AWS Quick server-side
+  // routing policy. Requires one visible scheduled anchor agent per OAuth account
+  // (auto-created on demand).
   // Expose only `quick-opus55` in `/v1/models` (supports effort=low/medium/high/max server-side
   // reasoning); legacy `quick-opus55-think` is silently aliased to `quick-opus55` with `effort=high`.
   {
     id: "quick-opus55",
-    name: "AWS Quick Opus 5.5 (Experimental Task Lane)",
-    displayName: "Quick Opus 5.5",
+    name: "AWS Quick Scheduled Task Lane (Experimental)",
+    displayName: "Quick Task Lane (Scheduled)",
     description:
-      "Experimental task-stream lane (disabled by default; currently observed to route to us.anthropic.claude-opus-5-5 via AWS Quick task_stream scope; actual served model is determined by upstream policy; supports effort=low/medium/high/max server-side reasoning).",
+      "Experimental scheduled task-stream lane (legacy ID quick-opus55; disabled by default). Historically routed to Opus 5.5 prior to AWS Quick's Dec 2026 routing change; actual served model is dynamically controlled by AWS Quick (verify in Trace logs or live probes). Supports effort=low/medium/high/max server-side reasoning.",
     agentMode: "smart",
     thinkingEffort: "off",
     lane: "task",

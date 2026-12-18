@@ -521,7 +521,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       if (id === "quick-smart") return tr("旗舰推理 · 复杂任务", "Flagship · Complex reasoning");
       if (id === "quick-smart-think") return tr("旗舰推理 · 深度思考", "Flagship · Deep thinking");
       if (id === "quick-advanced") return tr("高级工作流 · 需高阶权限", "Advanced · Paid tier");
-      if (id === "quick-opus55") return tr("旗舰任务 · Opus 5.5", "Flagship Task · Opus 5.5");
+      if (id === "quick-opus55") return tr("实验任务流 · 动态路由", "Task Lane · Dynamic");
       return "—";
     }
 
@@ -617,7 +617,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         rows.push({
           target: "quick-opus55",
           aliases: ["claude-opus-5-5", "claude-opus-5.5", "us.anthropic.claude-opus-5-5", "quick-opus55-think"],
-          note: tr("任务通道开启时直通；关闭后自动回落 quick-smart", "Direct while task lane is ON; falls back to quick-smart when OFF")
+          note: tr("任务流开启时直通（动态路由）；关闭回落 quick-smart", "Direct while task lane is ON (dynamic); falls back to quick-smart")
         });
       }
       if ($("modelAliasesCount")) {
@@ -638,8 +638,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       )).join("");
       if ($("modelAliasesFoot")) {
         $("modelAliasesFoot").innerHTML = tr(
-          '支持前缀剥离（如 <code>quick/</code>）与思考强度后缀（<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>）；所有别名均严格受上方启停开关与子密钥白名单管控。',
-          'Supports provider prefixes (e.g. <code>quick/</code>) and effort suffixes (<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>); all aliases obey the toggles above and sub-key allowlists.'
+          '支持前缀剥离（如 <code>quick/</code>）与思考强度后缀（<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>）；所有别名均严格受上方启停开关与子密钥白名单管控。实际底层服务模型由 AWS Quick 动态路由，请以「实时请求日志 / 诊断抽屉」为准。',
+          'Supports provider prefixes (e.g. <code>quick/</code>) and effort suffixes (<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>); all aliases obey the toggles above and sub-key allowlists. Actual served upstream models are dynamically routed by AWS Quick — verify in Request Logs / Trace Diagnostics.'
         );
       }
     }

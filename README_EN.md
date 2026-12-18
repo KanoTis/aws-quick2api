@@ -4,7 +4,7 @@
 
 **Self-hosted OpenAI & Anthropic Dual-Protocol API Gateway for AWS Quick**
 
-Adapt your own legitimate AWS Quick account into standard APIs for Claude Code, Codex CLI, Cursor, and Cherry Studio — with Sonnet 5.5 support, an optional experimental Opus 5.5 task lane, and a built-in Web Console.
+Adapt your own legitimate AWS Quick account into standard APIs for Claude Code, Codex CLI, Cursor, and Cherry Studio — with a native Outpost MCP tool engine, multi-tier & experimental task-lane routing, and a built-in Web Console.
 
 [![Release](https://img.shields.io/github/v/release/kuk-888/aws-quick2api?display_name=tag&sort=semver&style=flat-square)](https://github.com/kuk-888/aws-quick2api/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-aws--quick2api-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/kuk-888/aws-quick2api/pkgs/container/aws-quick2api)
@@ -14,7 +14,7 @@ Adapt your own legitimate AWS Quick account into standard APIs for Claude Code, 
 
 English · **[简体中文](./README.md)**
 
-[Key Features](#key-features) · [Screenshots](#screenshots) · [Quick Start](#quick-start) · [Adding Credentials](#adding-credentials) · [Model Routing](#model-mapping--observed-routing) · [Environment Variables](#environment-variables)
+[Key Features](#key-features) · [Native MCP Tool Engine](#native-outpost-mcp-tool-engine) · [Screenshots](#screenshots) · [Quick Start](#quick-start) · [Adding Credentials](#adding-credentials) · [Model Routing](#model-mapping--live-routing-observability) · [Environment Variables](#environment-variables)
 
 </div>
 
@@ -34,7 +34,8 @@ English · **[简体中文](./README.md)**
 | :--- | :--- |
 | **Dual-Protocol API** | Standard OpenAI (Chat / Responses) and Anthropic (Messages) APIs with SSE streaming, tool calling, extended thinking, web search, and multi-image / PDF parsing. |
 | **Coding Clients Ready** | Natively tested on **Claude Code, Codex CLI, Cursor, Windsurf, Cline, Roo / Kilo Code, Cherry Studio**, and 11+ clients with large-context & massive MCP support. |
-| **Multi-Tier & Opus 5.5 Lane** | Supports `quick-fast` / `quick-balanced` / `quick-smart` (`quick-balanced` recommended daily), an opt-in **experimental Opus 5.5 task lane (`quick-opus55`)**, aliases, and effort overrides. |
+| **Native Outpost MCP Tools** | Default `TOOL_BRIDGE_MODE=auto`: OAuth accounts deliver client tools over AWS Quick's native MCP channel with true parallel calls and same-WS `tool_result` resume; Web Cookie accounts fall back to XML automatically. |
+| **Multi-Tier & Experimental Task Lane** | Supports `quick-fast` / `quick-balanced` / `quick-smart` tiers, an opt-in **experimental `scheduled` task lane (legacy model ID `quick-opus55`)**, aliases, and effort overrides — underlying models are dynamically routed server-side by AWS Quick and observable live in the Console. |
 | **Headless Web OAuth** | One-command Docker deployment with a built-in **2-step OAuth PKCE wizard** (90-day auto-refresh), browser Cookie import, and batch JSON backup/restore. |
 | **Incognito & 1–3s Warm Reuse** | Native incognito keeps cloud history clean while persistent WS incremental reuse achieves **1.2–3.2s** multi-turn TTFT, out-of-band large uploads, and seamless failover. |
 | **Security & Web Console** | Bilingual `/dashboard` with group scheduling, per-account proxies, scoped `sk-aq-...` sub-keys, default-deny cloud sandbox guard, streaming PII redaction, and **one-click Web self-update**. |
@@ -51,6 +52,16 @@ English · **[简体中文](./README.md)**
 - **Default-On Security Hardening**: `ALLOW_CLOUD_SANDBOX_TOOLS=false` by default to block cross-session cloud sandbox workspace access with strict current-thread attachment path allowlists; `sub-key + IP HMAC + context tag` session/frame isolation; per-slot dynamic streaming upstream account PII redactor (covering text, thinking, and tool calls); high-entropy key protection against shared-NAT lockout DoS; and configurable reverse-proxy IP trust (`TRUST_PROXY`).
 
 </details>
+
+---
+
+## Native Outpost MCP Tool Engine
+
+Running with `TOOL_BRIDGE_MODE=auto` by default (`auto` / `native` / `xml`, hot-toggleable in the Web Console), OAuth accounts deliver client tool schemas over AWS Quick's native MCP protocol instead of relying solely on prompt-based XML emulation:
+
+- **Reliable & True Parallel Tool Calling**: registers per-session virtual-device tools for native parallel multi-tool calls, reducing refusals and argument escaping errors on newer upstream models.
+- **Fast Same-WS Resume**: sends `tool_result` directly over the parked WebSocket without replaying full conversation history; cold starts and failovers import structured history cleanly.
+- **Full-Lane Support & Auto Cleanup**: works on both standard chat and the `scheduled` task lane, automatically cleans up offline virtual devices, and falls back to the XML bridge for Web Cookie accounts.
 
 ---
 
@@ -176,22 +187,26 @@ Open the Web Console (`http://127.0.0.1:3456/dashboard`) and click **+ Add Crede
 
 ---
 
-## Model Mapping & Observed Routing
+## Model Mapping & Live Routing Observability
 
-| Model ID | Mode | Default Effort | Observed Routed Model | Best For |
+> [!NOTE]
+> **Dynamic Server-Side Routing (2026-12 Upstream Adjustment)**: Underlying models are dynamically assigned server-side by AWS Quick based on mode, thread scope, account entitlement, and live policy, and **can change at any time without notice**. Prior to AWS Quick's **2026-12** upstream routing adjustment, `quick-fast`, `quick-balanced`, and `quick-opus55` (`scheduled` task-stream scope) historically tended to land on Haiku 5.5, Sonnet 5.5, and Opus 5.5 respectively (hence the preserved legacy model ID `quick-opus55`). No fixed model version is guaranteed — always verify the live routed model on your own account.
+
+| Model ID | Mode / Scope | Default Effort | Historical Tendency (Not Guaranteed) | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| `quick-fast` | `fast` | `off` | `claude-haiku-5-5` | Fast everyday Q&A and high concurrency |
-| **`quick-balanced`** | `balanced` | `off` | `claude-sonnet-5-5` | **Recommended Default**: best balance for Claude Code / IDE tool workflows |
-| `quick-balanced-think` | `balanced` | `medium` | `claude-sonnet-5-5` | Daily coding with extended thinking |
-| `quick-smart` | `smart` | `off` | `claude-sonnet-5` (trial default) / `opus-5-5` (plan-dependent) | Complex reasoning & architecture (trial accounts currently default to `sonnet-5`; prefer `quick-balanced` daily) |
-| `quick-smart-think` | `smart` | `high` | `claude-sonnet-5` (trial default) / `opus-5-5` (plan-dependent) | Deep reasoning with high thinking effort |
-| `quick-advanced` | `advanced` | `high` | Plan-dependent | Advanced workflows (hide in Console if unavailable on your plan) |
-| **`quick-opus55`** | `smart` (task lane) | `off` (upgradeable) | `claude-opus-5-5` (upstream-dependent) | **Experimental (opt-in)**: recommended route for trying Opus 5.5 on trial accounts; hot-enable in Console or set `TASK_LANE_ENABLED=true`, see [task-lane-opus55.md](./docs/task-lane-opus55.md) |
+| `quick-fast` | `fast` | `off` | Historically tended toward Haiku 5.5 pre-2026-12 (now dynamically routed upstream) | Fast everyday Q&A and high concurrency |
+| **`quick-balanced`** | `balanced` | `off` | Historically tended toward Sonnet 5.5 pre-2026-12 (now dynamically routed upstream) | **Recommended Default**: daily Claude Code / IDE coding and tool workflows |
+| `quick-balanced-think` | `balanced` | `medium` | Same as `balanced` tier (dynamically routed upstream) | Daily coding with extended thinking |
+| `quick-smart` | `smart` | `off` | Dynamically routed by plan & live upstream policy (e.g. Sonnet 5 / Opus family) | Complex reasoning & architecture (verify live routed model per account) |
+| `quick-smart-think` | `smart` | `high` | Same as `smart` tier (dynamically routed upstream) | Deep reasoning with high thinking effort |
+| `quick-advanced` | `advanced` | `high` | Plan-dependent & dynamically routed upstream | Advanced workflows (hide in Console if unavailable on your plan) |
+| **`quick-opus55`** | `smart` (`scheduled` task lane) | `off` (upgradeable) | Historically tended toward Opus 5.5 pre-2026-12 (legacy ID preserved; now dynamically routed upstream) | **Experimental (opt-in)**: routes via `scheduled` task-stream scope; hot-enable in Console or set `TASK_LANE_ENABLED=true`, see [task-lane-opus55.md](./docs/task-lane-opus55.md) |
 
-> **Quick Picking Guide**:
-> - **Start with `quick-balanced`**: routes to the newer `claude-sonnet-5-5`, delivering the best tool-calling reliability and low latency for Claude Code, Codex CLI, and Cursor.
-> - **Trying Opus 5.5 on Trial Accounts**: trial accounts currently route `smart` to `claude-sonnet-5` by default; to try `claude-opus-5-5`, hot-enable the opt-in `quick-opus55` task lane in Console → **Routing & Strategy** (availability and routed models depend on upstream AWS Quick policies).
-> - **Dynamic Server-Side Routing**: underlying models are assigned by AWS Quick based on mode and your subscription; thinking-enabled turns display the live observed model on line 1 of the thinking block and in console traces.
+> **How to Verify Your Account's Live Routed Model**:
+> - **Web Console Trace Drawer**: inspect the **Routed Model** (`实际路由`) field on any request trace;
+> - **HTTP Response Header**: every API response includes `x-quick-routed-model` (alongside `x-quick-mode` and `x-quick-effort`);
+> - **Optional Thinking-Block Header**: with `SHOW_ROUTED_MODEL_IN_THINKING=true` (default), thinking turns show `routed=` / `routed≈` on line 1 (hot-toggleable to `always` or `false`);
+> - **Live CLI Probe**: run `npm run probe:live` from the repository to probe live routed models across tiers and the task lane on your own accounts.
 
 <br>
 
@@ -216,7 +231,7 @@ See [.env.example](./.env.example) for the full template. Most setups only need 
 | `ADMIN_PASSWORD` | - | Console password (**required on remote servers**; if unset, first-time setup is localhost-only) |
 | `GATEWAY_TOKEN` | - | Optional bootstrap API key (leave unset to auto-generate a random `sk-aq-...` key; placeholders are rejected) |
 | `INCOGNITO` | `true` | Native incognito mode (zero AWS cloud history; hot-toggleable). Set `false` on personal single-user instances for cross-disconnect cloud resume |
-| `TASK_LANE_ENABLED` | `false` | Enable experimental Opus 5.5 task-lane route (`quick-opus55`; hot-toggleable in Console), see [task-lane-opus55.md](./docs/task-lane-opus55.md) |
+| `TASK_LANE_ENABLED` | `false` | Enable experimental `scheduled` task-lane route (exposes legacy model ID `quick-opus55`; underlying model is dynamically routed upstream; hot-toggleable in Console), see [task-lane-opus55.md](./docs/task-lane-opus55.md) |
 
 <br>
 
@@ -282,7 +297,7 @@ flowchart LR
 
 ## Acknowledgements
 
-- Special thanks to [**Jinxuans/AWS-Quick2API**](https://github.com/Jinxuans/AWS-Quick2API) (MIT License) for its public protocol research on AWS Quick — including `putOutpost` virtual-device MCP registration, `preload_skills` / `aqe_preload_complete` skill-preloading experiments, `toolStep` parallel collection, and `store/sessions` structured history import. Inspired by this research, `aws-quick2api` includes a clean-room TypeScript implementation of the native `putOutpost` MCP tool bridge mode (configurable via `TOOL_BRIDGE_MODE=auto` / `native` / `xml` or hot-toggled in the Web Console). See [NOTICE](./NOTICE) for full open-source attribution.
+- Thanks to [**Jinxuans/AWS-Quick2API**](https://github.com/Jinxuans/AWS-Quick2API) (MIT) for open-sourcing the AWS Quick native Outpost MCP tool-calling protocol findings that inspired this gateway's native tool engine (see [NOTICE](./NOTICE)).
 
 ---
 

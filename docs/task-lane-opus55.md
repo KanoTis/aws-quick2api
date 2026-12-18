@@ -1,4 +1,4 @@
-# 实验性任务流通道（`quick-opus55` / Task Lane）
+# 实验性 `scheduled` 任务流通道（历史模型 ID `quick-opus55` / Task Lane）
 
 > **默认关闭（`TASK_LANE_ENABLED=false`）**。可通过环境变量或 Web 管理台「路由与亲和策略」随时热启停；关闭状态下，模型目录自动隐藏 `quick-opus55` 且全部协议端点与后台拨测台均返回 `404`。
 
@@ -6,8 +6,8 @@
 
 AWS Quick 服务端按会话线程作用域（`user-conversation` vs `task_stream`）解析默认路由模型。本实验通道以可插拔的 [`ExecutionLaneStrategy`](../src/core/execution-lanes.ts) 形式接入，在**不改动常规 `cloud` 通道任何默认行为**的前提下，将 `quick-opus55` 请求通过既有 OAuth WebSocket 与 `qbs-event` 传输层路由至 `task_stream` 作用域：
 
-- 目前试用账号常规对话（`user-conversation`）的 `smart` 档位已默认降级至 `claude-sonnet-5`，而 `task_stream` 作用域实测通常仍分配 `us.anthropic.claude-opus-5-5`（默认自带轻度服务端推理，支持按需传 `effort=low/medium/high/max` 调整思考预算）。
-- **底层模型归属**：实际服务模型与可用性完全由 AWS Quick 服务端根据账号权限及实时路由策略决定，网关不作固定承诺；客户端可通过 `x-quick-routed-model` 响应头与控制台请求日志实时核对。
+- **历史路由背景与 2026-12 上游调整**：在 AWS Quick **2026-12** 上游路由策略调整之前，`quick-fast` / `quick-balanced` / `quick-opus55`（`scheduled` 任务流 `task_stream` 作用域）历史上普遍倾向于落到 Haiku 5.5 / Sonnet 5.5 / Opus 5.5，因此本通道保留了历史模型 ID `quick-opus55` 与默认锚点名 `q2a-opus-anchor`。调整后上游服务端按账号权限、区域与实时策略动态路由，**不再保证 `task_stream` 作用域固定落到 Opus 5.5**（仍支持按需传 `effort=low/medium/high/max` 调整思考预算）。
+- **底层模型归属与实时核验**：实际服务模型与可用性完全由 AWS Quick 服务端动态决定且可能随时无预警变更，网关不作固定承诺；请在自有账号上通过 Web 管理台 Trace Drawer（**实际路由** / `Routed Model`）、`x-quick-routed-model` 响应头、可选思考块首行提示（`SHOW_ROUTED_MODEL_IN_THINKING`）或运行 `npm run probe:live` 实时核对。
 - **插件化隔离**：全部状态机、锚点管理与生命周期清理封装在 `src/core/task-lane.ts` 与 `src/aws-quick/scheduled-anchor.ts` 内，100% 复用既有 `PromptPipeline`、`tool-bridge`、OAuth 刷新、附件上传、用量记账与权限白名单体系。
 
 ## 2. 隔离与生命周期设计

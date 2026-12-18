@@ -114,7 +114,7 @@ export function buildUpstreamFrameError(input: UpstreamFrameErrorInput): Gateway
   }
   if (agentMode === "advanced" && payload.turn_fatal === true) {
     return new GatewayError(
-      "AWS Quick Advanced mode is not enabled on this account. Free-tier accounts should use quick-smart(Opus) or disable quick-advanced in Models.",
+      "AWS Quick Advanced mode is not enabled on this account. Free-tier accounts should use quick-balanced or quick-smart, or disable quick-advanced in Models.",
       403,
       "model_not_available",
     );

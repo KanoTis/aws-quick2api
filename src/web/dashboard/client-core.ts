@@ -1360,7 +1360,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
 
       if (cardEl && hasRss) {
         const laneOn = Boolean(consoleData && consoleData.settings && consoleData.settings.taskLaneEnabled === true);
-        const laneText = laneOn ? tr("Opus 5.5 任务通道", "Opus 5.5 Task Lane") : tr("标准 Cloud 通道", "Standard Cloud");
+        const laneText = laneOn ? tr("任务流通道", "Task Lane") : tr("标准 Cloud 通道", "Standard Cloud");
         cardEl.title = tr(
           "网关进程内存 " + rssMb + " MB（堆 " + (mem.heapUsedMb || 0) + " / " + (mem.heapTotalMb || 0) + " MB）" +
             (totalMb > 0 ? (" · 整机内存 " + fmtMemCompact(totalMb)) : "") +

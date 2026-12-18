@@ -1265,10 +1265,10 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
               ? tr("清理当前筛选账号云端会话", "Clear Filtered Cloud Sessions")
               : tr("清理全部有效账号云端会话", "Clear Cloud Sessions")),
           desc: ids.length > 0
-            ? tr("确认按 5 个一批依次清理已勾选的 " + ids.length + " 个账号在 AWS Quick 云端的历史会话吗？此操作不可恢复，且会永久清空云端回收站并重置活跃的 Opus 5.5 续聊线程。", "Progressively clear cloud chat sessions in batches of 5 for the " + ids.length + " selected account(s)? Irreversible: also permanently empties cloud trash and resets active Opus 5.5 threads.")
+            ? tr("确认按 5 个一批依次清理已勾选的 " + ids.length + " 个账号在 AWS Quick 云端的历史会话吗？此操作不可恢复，且会永久清空云端回收站并重置活跃的任务流续聊线程。", "Progressively clear cloud chat sessions in batches of 5 for the " + ids.length + " selected account(s)? Irreversible: also permanently empties cloud trash and resets active task-lane threads.")
             : (filterActive
-              ? tr("未勾选账号，将按 5 个一批清理当前筛选展示的 " + totalCount + " 个账号在 AWS Quick 云端的历史会话。此操作不可恢复，且会永久清空云端回收站并重置活跃的 Opus 5.5 续聊线程，确认继续吗？", "No accounts selected. Progressively clear cloud sessions in batches of 5 for the " + totalCount + " filtered account(s)? Irreversible: also permanently empties cloud trash and resets active Opus 5.5 threads. Continue?")
-              : tr("未勾选账号，将按 5 个一批清理全部 " + totalCount + " 个有效账号在 AWS Quick 云端的历史会话（中途可随时点停止）。此操作不可恢复，且会永久清空云端回收站并重置活跃的 Opus 5.5 续聊线程，确认继续吗？", "No accounts selected. Progressively clear cloud sessions in batches of 5 for all " + totalCount + " valid account(s)? Irreversible: also permanently empties cloud trash and resets active Opus 5.5 threads. Continue?")),
+              ? tr("未勾选账号，将按 5 个一批清理当前筛选展示的 " + totalCount + " 个账号在 AWS Quick 云端的历史会话。此操作不可恢复，且会永久清空云端回收站并重置活跃的任务流续聊线程，确认继续吗？", "No accounts selected. Progressively clear cloud sessions in batches of 5 for the " + totalCount + " filtered account(s)? Irreversible: also permanently empties cloud trash and resets active task-lane threads. Continue?")
+              : tr("未勾选账号，将按 5 个一批清理全部 " + totalCount + " 个有效账号在 AWS Quick 云端的历史会话（中途可随时点停止）。此操作不可恢复，且会永久清空云端回收站并重置活跃的任务流续聊线程，确认继续吗？", "No accounts selected. Progressively clear cloud sessions in batches of 5 for all " + totalCount + " valid account(s)? Irreversible: also permanently empties cloud trash and resets active task-lane threads. Continue?")),
           okText: tr("确认清理", "Clear"),
           danger: true
         });

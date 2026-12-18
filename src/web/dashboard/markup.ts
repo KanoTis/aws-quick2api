@@ -682,18 +682,18 @@ export const DASHBOARD_MARKUP = `
 
             <div class="setting-row">
               <div class="setting-info">
-                <h3>Opus 5.5 任务通道 (<code>quick-opus55</code>) <code class="env-chip" title="对应 .env 配置项">TASK_LANE_ENABLED</code></h3>
-                <p>默认关闭。开启后可使用 <code>quick-opus55</code>（默认关闭思考，支持按需调高档位）；关闭后立即隐藏并拦截调用。</p>
+                <h3>实验性任务流通道 (<code>quick-opus55</code>) <code class="env-chip" title="对应 .env 配置项">TASK_LANE_ENABLED</code></h3>
+                <p>默认关闭。开启后通过 scheduled 任务流暴露 <code>quick-opus55</code>（默认关闭思考，支持按需调高档位；2026-12 调整前曾路由至 Opus 5.5，最新底层模型由 AWS Quick 动态决定，请以实时日志或自测为准）；关闭后立即隐藏并拦截调用。</p>
               </div>
-              <label class="switch"><input type="checkbox" id="cfgTaskLaneEnabled" aria-label="Opus 5.5 任务通道" /><span class="slider"></span></label>
+              <label class="switch"><input type="checkbox" id="cfgTaskLaneEnabled" aria-label="实验性任务流通道" /><span class="slider"></span></label>
             </div>
 
             <div class="setting-row setting-subrow is-collapsed" id="taskLaneStatefulRow" aria-hidden="true">
               <div class="setting-info">
-                <h3>Opus 5.5 热持续会话（闲置自动硬清） <code class="env-chip" title="对应 .env 配置项">TASK_LANE_STATEFUL</code></h3>
+                <h3>任务流热持续会话（闲置自动硬清） <code class="env-chip" title="对应 .env 配置项">TASK_LANE_STATEFUL</code></h3>
                 <p>续聊更快更省额度，闲置 30 分钟自动彻底清理云端记录（将同步清空该账号云端回收站）；关闭则每轮用完立即清理。</p>
               </div>
-              <label class="switch"><input type="checkbox" id="cfgTaskLaneStateful" checked disabled aria-label="Opus 5.5 热持续会话" /><span class="slider"></span></label>
+              <label class="switch"><input type="checkbox" id="cfgTaskLaneStateful" checked disabled aria-label="任务流热持续会话" /><span class="slider"></span></label>
             </div>
 
             <div class="setting-row">
@@ -1077,8 +1077,8 @@ export const DASHBOARD_MARKUP = `
             <label class="switch"><input type="checkbox" id="cfgProactiveWorkspaceTools" checked aria-label="工作区工具主动行动力提示" /><span class="slider"></span></label>
           </div>
           <div class="prompt-suite-ctrl">
-            <span class="prompt-suite-lbl">Opus 5.5 工具防漂移</span>
-            <select id="cfgTaskLaneToolSpecEvery" style="width:196px;min-width:170px;" aria-label="Opus 5.5 长对话工具防漂移周期">
+            <span class="prompt-suite-lbl">任务流工具防漂移</span>
+            <select id="cfgTaskLaneToolSpecEvery" style="width:196px;min-width:170px;" aria-label="任务流长对话工具防漂移周期">
               <option value="6">每 6 轮重发（默认 · 推荐）</option>
               <option value="4">每 4 轮重发（高频工具场景）</option>
               <option value="10">每 10 轮重发（更省输入）</option>
