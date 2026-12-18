@@ -1059,3 +1059,173 @@ test("E2E: Native ephemeral_react UI reaction before output auto-retries cleanly
     await engine.disposeAll();
   }
 });
+
+test("CloudToolGuard allows ONLY this session's spilled native tool_result path and hard-blocks foreign/traversal paths", async () => {
+  const { CloudToolGuard } = await import("../src/core/stream/cloud-tool-guard.js");
+  const reg = new NativeOutpostToolRegistry(makeSampleTools(), "device_fed866aa43b84c08");
+  const ownNames = reg.getRegisteredModelToolNames();
+  const [firstOwn] = Array.from(ownNames);
+  assert.ok(firstOwn && firstOwn.startsWith("device_fed866aa43b84c08_"));
+
+  // 1. Own spilled file_read + ripgrep MUST pass
+  const g1 = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-own-1"],
+    nativeToolResultNames: ownNames,
+  });
+  assert.equal(g1.onToolStart("t1", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(
+    g1.onToolArguments("t1", "file_read", { path: `workspace/tools/${firstOwn}/${firstOwn}_001.txt`, offset: -4000 }).action,
+    "allow",
+  );
+  assert.equal(g1.onToolStart("t2", "ripgrep", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(
+    g1.onToolArguments("t2", "ripgrep", { path: `workspace/tools/${firstOwn}`, pattern: "ERROR" }).action,
+    "allow",
+  );
+
+  // 2. Foreign device's workspace/tools/<other> MUST be hard-blocked with retryableClientToolHijack=false
+  const g2 = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-own-1"],
+    nativeToolResultNames: ownNames,
+  });
+  assert.equal(g2.onToolStart("t3", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  const foreignRes = g2.onToolArguments("t3", "file_read", {
+    path: "workspace/tools/device_0000000000000000_tool__read/device_0000000000000000_tool__read_001.txt",
+  });
+  assert.equal(foreignRes.action, "block");
+  assert.equal(foreignRes.retryableClientToolHijack, false);
+
+  // 3. Traversal & bare directory & /etc/passwd & bash MUST be hard-blocked
+  const g3 = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-own-1"],
+    nativeToolResultNames: ownNames,
+  });
+  assert.equal(g3.onToolStart("t4", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(
+    g3.onToolArguments("t4", "file_read", { path: `workspace/tools/${firstOwn}/../other/secret.txt` }).action,
+    "block",
+  );
+  assert.equal(g3.onToolStart("t5", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(g3.onToolArguments("t5", "file_read", { path: "workspace/tools" }).action, "block");
+  assert.equal(g3.onToolStart("t6", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(g3.onToolArguments("t6", "file_read", { path: "/etc/passwd" }).action, "block");
+  assert.equal(g3.onToolStart("t7", "bash", { canSalvageNativeTool: false }).action, "block");
+});
+
+test("E2E: Forced tool_choice on follow-up tool_result turn retires parked WS and routes cleanly via Path 2 without polluting tool_result", async () => {
+  const sentFrames: Record<string, unknown>[] = [];
+  let importCount = 0;
+  let putCount = 0;
+
+  const overrides: NativeOutpostApiOverrides = {
+    putOutpost: async () => {
+      putCount += 1;
+      return {};
+    },
+    unregisterOutpost: async () => ({ unregistered: true }),
+    importNativeSessionHistory: async () => {
+      importCount += 1;
+      return { importedEvents: 3, batches: 1 };
+    },
+  };
+
+  let callSeq = 0;
+  const webSocketFactory = () =>
+    new MockCloudWs((frame, ws) => {
+      sentFrames.push(frame);
+      const payload = (frame.payload && typeof frame.payload === "object" ? frame.payload : {}) as Record<string, unknown>;
+      if (frame.type === "session_connect") {
+        ws.pushServerEvent({ type: "connected", payload: {} });
+      } else if (frame.type === "user_message") {
+        callSeq += 1;
+        const tid = String(payload.thread_id || "");
+        const oid = String(payload.outpostId || "");
+        const customPrompt = String(payload.custom_prompt || "");
+        ws.pushServerEvent({ type: "aqe_preload_complete", payload: { skill: "client_tools", success: true } });
+        if (callSeq === 1) {
+          const readMatch = /- Read:\s+(\S+)/.exec(customPrompt);
+          const modelName = readMatch ? readMatch[1]! : "Read";
+          ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "t1", tool_name: modelName } });
+          ws.pushServerEvent({
+            type: "tool_call",
+            payload: {
+              thread_id: tid,
+              outpost_id: oid,
+              tool_call_id: "call_step1",
+              tool_name: modelName,
+              arguments: { file_path: "/opt/workspace/a.ts", _quickwork: { offload_session_id: tid } },
+            },
+          });
+          ws.pushServerEvent({ type: "turn_usage", payload: { thread_id: tid, input_tokens: 100, output_tokens: 20 } });
+        } else {
+          assert.ok(customPrompt.includes("[Tool Choice = FORCED]"), "Path 2 must place forced tool_choice in trusted custom_prompt");
+          const grepMatch = /- Grep:\s+(\S+)/.exec(customPrompt);
+          const grepModel = grepMatch ? grepMatch[1]! : "Grep";
+          ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "t2", tool_name: grepModel } });
+          ws.pushServerEvent({
+            type: "tool_call",
+            payload: {
+              thread_id: tid,
+              outpost_id: oid,
+              tool_call_id: "call_step2",
+              tool_name: grepModel,
+              arguments: { pattern: "FIXME", path: "/opt/workspace", _quickwork: { offload_session_id: tid } },
+            },
+          });
+          ws.pushServerEvent({ type: "turn_usage", payload: { thread_id: tid, input_tokens: 120, output_tokens: 25 } });
+        }
+      }
+    }) as unknown as WebSocket;
+
+  const cfg = makeBaseConfig({ toolBridgeMode: "auto" }, [makeFakeOAuthKey("forced_resume")]);
+  const pool = new UpstreamKeyPool(cfg);
+  const engine = new QuickExecutionEngine({
+    config: cfg,
+    usageTracker: new UsageTracker(),
+    webSocketFactory,
+    outpostApiOverrides: overrides,
+  });
+
+  try {
+    const tools = makeSampleTools().map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
+    const t1 = parseAnthropicMessagesRequest({
+      model: "quick-balanced",
+      max_tokens: 256,
+      tools,
+      tool_choice: { type: "tool", name: "Read" },
+      messages: [{ role: "user", content: "Read a.ts" }],
+    });
+    const ev1 = await collectAll(engine.executeTurnWithPool(t1, pool));
+    const tc1 = ev1.find((e) => e.type === "tool_call_end");
+    assert.ok(tc1 && tc1.type === "tool_call_end" && tc1.call.name === "Read");
+
+    const t2 = parseAnthropicMessagesRequest({
+      model: "quick-balanced",
+      max_tokens: 256,
+      tools,
+      tool_choice: { type: "tool", name: "Grep" },
+      messages: [
+        { role: "user", content: "Read a.ts" },
+        { role: "assistant", content: [{ type: "tool_use", id: tc1.call.id, name: "Read", input: tc1.call.argsObject }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: tc1.call.id, content: "content=ok" }] },
+      ],
+    });
+    const ev2 = await collectAll(engine.executeTurnWithPool(t2, pool));
+    const tc2 = ev2.find((e) => e.type === "tool_call_end");
+    assert.ok(tc2 && tc2.type === "tool_call_end" && tc2.call.name === "Grep");
+    assert.equal(putCount, 2, "Forced tool_choice resume must retire parked WS and open fresh Path 2 session");
+    assert.equal(importCount, 1, "Path 2 must import prior tool history via store/sessions");
+    assert.ok(!sentFrames.some((f) => f.type === "tool_result"), "Must NOT inject forced tool_choice inside untrusted tool_result frame");
+  } finally {
+    await engine.disposeAll();
+  }
+});

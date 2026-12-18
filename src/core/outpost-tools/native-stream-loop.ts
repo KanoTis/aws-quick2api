@@ -191,6 +191,7 @@ export async function* runNativeStreamLoop(
     webSearchEnabled,
     attachments: extractThreadAttachmentRefs(attachments),
     getOwnThreadIds: () => Array.from(ownThreadIds),
+    nativeToolResultNames: registry.getRegisteredModelToolNames(),
   });
 
   type QueueItem = GatewayStreamEvent | { type: "__error"; error: Error };

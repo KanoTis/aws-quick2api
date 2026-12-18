@@ -322,6 +322,15 @@ export class NativeOutpostToolRegistry {
     return false;
   }
 
+  /** Returns lowercase registered `modelToolName`s strictly owned by this session's virtual device. */
+  getRegisteredModelToolNames(): ReadonlySet<string> {
+    const out = new Set<string>();
+    for (const entry of this.entries) {
+      if (entry.modelToolName) out.add(entry.modelToolName.toLowerCase());
+    }
+    return out;
+  }
+
   /**
    * Resolves an inbound AWS Quick wire alias or model tool name back to the client's original tool name.
    */

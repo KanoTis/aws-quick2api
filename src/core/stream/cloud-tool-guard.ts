@@ -684,6 +684,12 @@ export interface CloudToolGuardOptions {
   attachments: readonly ThreadAttachmentRef[];
   /** Returns all thread/root IDs owned exclusively by THIS turn. */
   getOwnThreadIds: () => readonly string[];
+  /**
+   * Lowercase registered native outpost model tool names (`device_<16hex>_tool__...`) belonging
+   * strictly to THIS session's `NativeOutpostToolRegistry`. Allows `file_read`/`ripgrep` ONLY on
+   * AWS Quick's spilled large-result paths under `workspace/tools/<ownModelToolName>/...`.
+   */
+  nativeToolResultNames?: ReadonlySet<string>;
 }
 
 /**
@@ -741,10 +747,35 @@ function hasMaliciousOrCloudPathIndicator(candidate: string): boolean {
   if (/[*?[\]]/.test(normalized)) return true;
   if (/(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(normalized)) return true;
   if (/file:\/\//i.test(normalized)) return true;
-  if (/(?:^|\/)(?:data\/s3files|outposts\/backend|attached_files)(?:\/|$)/i.test(normalized)) return true;
+  if (/(?:^|\/)(?:data\/s3files|outposts\/backend|attached_files|workspace\/tools)(?:\/|$)/i.test(normalized)) return true;
   if (/^\/?sessions(?:\/|$)/i.test(normalized) || /(?:^|\/)sessions\/scheduled-[a-z0-9-]+--[a-z0-9-]+(?:\/|$)/i.test(normalized)) return true;
   if (/^\/(?:etc|proc|sys|tmp|var|root|dev|boot)(?:\/|$)/i.test(normalized)) return true;
   return false;
+}
+
+function isOwnNativeToolSpillPath(
+  candidate: string,
+  toolName: string,
+  allowedNames: ReadonlySet<string>,
+): boolean {
+  if (allowedNames.size === 0) return false;
+  if (toolName !== "file_read" && toolName !== "ripgrep") return false;
+  if (!candidate || containsUnsafePathSyntax(candidate)) return false;
+  const normalized = normalizeSafeRelativeOrAbsPath(candidate);
+  if (!normalized) return false;
+  const stripped = normalized.replace(/^\/+/, "").replace(/^\.\//, "");
+  const parts = stripped.split("/").filter(Boolean);
+  if (parts.length < 3 || parts.length > 4) return false;
+  if (parts[0]!.toLowerCase() !== "workspace" || parts[1]!.toLowerCase() !== "tools") return false;
+  const toolDir = parts[2]!.toLowerCase();
+  if (!allowedNames.has(toolDir)) return false;
+  if (parts.length === 3) {
+    // Allow directory-level search only for `ripgrep`; `file_read` must target a concrete file.
+    return toolName === "ripgrep";
+  }
+  const fileName = parts[3]!;
+  if (!fileName || fileName === "." || fileName === ".." || fileName.startsWith("-")) return false;
+  return true;
 }
 
 export class CloudToolGuard {
@@ -754,6 +785,7 @@ export class CloudToolGuard {
   private readonly hasImageAttachment: boolean;
   private readonly hasFileAttachment: boolean;
   private readonly getOwnThreadIds: () => readonly string[];
+  private readonly nativeToolResultNames: ReadonlySet<string>;
   private readonly entries = new Map<string, AuditEntry>();
   private readonly dynamicRasterPaths = new Set<string>();
   private lastKey: string | undefined;
@@ -765,6 +797,7 @@ export class CloudToolGuard {
     this.hasImageAttachment = options.attachments.some((a) => a.kind === "image");
     this.hasFileAttachment = options.attachments.some((a) => a.kind === "file");
     this.getOwnThreadIds = options.getOwnThreadIds;
+    this.nativeToolResultNames = options.nativeToolResultNames ?? new Set<string>();
   }
 
   isEnforced(): boolean {
@@ -776,7 +809,11 @@ export class CloudToolGuard {
       return this.hasImageAttachment || this.hasFileAttachment;
     }
     if (FILE_ATTACHMENT_TOOLS.has(normName)) {
-      return this.hasFileAttachment;
+      if (this.hasFileAttachment) return true;
+      if ((normName === "file_read" || normName === "ripgrep") && this.nativeToolResultNames.size > 0) {
+        return true;
+      }
+      return false;
     }
     if (ANY_ATTACHMENT_META_TOOLS.has(normName)) {
       return this.hasImageAttachment || this.hasFileAttachment;
@@ -1136,7 +1173,10 @@ export class CloudToolGuard {
     }
 
     for (const candidate of pathCandidates) {
-      if (!isPathAllowedForThread(candidate, norm, this.attachments, this.dynamicRasterPaths, ownThreadIds)) {
+      if (
+        !isPathAllowedForThread(candidate, norm, this.attachments, this.dynamicRasterPaths, ownThreadIds) &&
+        !isOwnNativeToolSpillPath(candidate, norm, this.nativeToolResultNames)
+      ) {
         if (entry) entry.status = "blocked";
         const innocentLocalRepoPath = pathCandidates.every((c) => !hasMaliciousOrCloudPathIndicator(c));
         const retryableInnocentPlainChatFilePath =

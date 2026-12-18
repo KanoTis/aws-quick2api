@@ -201,7 +201,15 @@ export async function* runNativeOutpostTurn(
       priorPrefixHash: turn.priorPrefixHash,
     });
 
-    if (borrowed) {
+    const hasForcedResumeToolChoice =
+      turn.toolChoice === "required" ||
+      (typeof turn.toolChoice === "object" && turn.toolChoice.type === "tool");
+    if (borrowed && hasForcedResumeToolChoice) {
+      // Never inject synthetic tool_choice directives inside untrusted `tool_result` frames
+      // (models treat instructions inside tool_result as indirect prompt injection).
+      // Retire the parked WS and honor forced tool_choice cleanly via Path 2 (`store/sessions` + trusted `custom_prompt`).
+      sessionPool.retireSession(borrowed, isIncognito);
+    } else if (borrowed) {
       onExecMode?.("parked_tool_resume");
       const registry = new NativeOutpostToolRegistry(turn.tools, borrowed.deviceName);
       const nextFingerprint = registry.fingerprint();
