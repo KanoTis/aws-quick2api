@@ -1367,15 +1367,22 @@ test("P0 Security: strict device-scoped tool matching rejects foreign device_<ot
 
 test("P1 Handshake safety: awaitNativeConnectedFrame closes WS and attaches noop error listener on timeout/error/abort without crashing Node", async () => {
   const sock1 = new MockCloudWs(() => {});
-  await assert.rejects(
-    () =>
-      awaitNativeConnectedFrame({
-        ws: sock1 as unknown as WebSocket,
-        earlyFrames: [],
-        timeoutMs: 15,
-      }),
-    (err: { status?: number; code?: string }) => err.status === 504 && err.code === "timeout_error",
-  );
+  // `awaitNativeConnectedFrame` calls `timer.unref()`, so hold a ref'd timer in this mock-only test
+  // to keep Node 20's event loop alive until the 15ms handshake timeout fires.
+  const keepAlive = setTimeout(() => {}, 250);
+  try {
+    await assert.rejects(
+      () =>
+        awaitNativeConnectedFrame({
+          ws: sock1 as unknown as WebSocket,
+          earlyFrames: [],
+          timeoutMs: 15,
+        }),
+      (err: { status?: number; code?: string }) => err.status === 504 && err.code === "timeout_error",
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
   assert.equal(sock1.closed, true, "Timed-out handshake must close the WebSocket");
   assert.doesNotThrow(() => {
     sock1.emit("error", new Error("late socket reset after handshake timeout"));
