@@ -460,7 +460,7 @@ export class NativeOutpostToolRegistry {
       `This request's client executes its own tools on device ${outpostId} (${this.deviceName}).`,
       "Use these registered tools for local client actions and return their results to the user.",
       "Use only this device and the exact registered names below; other devices belong to other client conversations.",
-      "Client file paths are arguments to these tools; they are not Quick cloud filesystem paths. Never invoke Quick's built-in file_read, file_read_image, file_read_pdf, ripgrep, bash, run_python, VFS, or another device for a client local path (including image files like .png/.jpg). Quick's built-in file_read / file_read_image / file_read_pdf are allowed ONLY at workspace/attached_files/<filename> (or workspace/tools/<own_device_tool>/...) for files explicitly attached to this cloud message.",
+      "Client file paths are arguments to these tools; they are not Quick cloud filesystem paths. Never invoke Quick's built-in file_read, file_read_image, file_read_pdf, ripgrep, bash, run_python, VFS, search_tools, list_outposts, whoami, non-client_tools skills, or another device for client actions (including local image files like .png/.jpg). Quick's built-in file_read / file_read_image / file_read_pdf are allowed ONLY at workspace/attached_files/<filename> (or workspace/tools/<own_device_tool>/...) for files explicitly attached to this cloud message.",
       "Tool name mapping:",
     ];
 

@@ -198,6 +198,18 @@ export const CLOUD_WEB_TOOL_NAMES: readonly string[] = [
   ...WEB_FETCH_TOOLS,
 ];
 
+const LOAD_TOOLS_ARG_KEYS: ReadonlySet<string> = new Set([
+  "tool_names",
+  "names",
+  "tools",
+]);
+
+const LOAD_SKILL_ARG_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "skill",
+  "skill_name",
+]);
+
 const URL_ARG_KEYS: ReadonlySet<string> = new Set([
   "url",
   "urls",
@@ -221,6 +233,8 @@ export const FILE_ATTACHMENT_TOOLS: ReadonlySet<string> = new Set([
   "file_read",
   "file_read_pdf",
   "file_get_page_raster",
+  "file_get_pages_raster",
+  "render_slides_for_inspection",
   "file_read_docx",
   "file_read_pptx",
   "ripgrep",
@@ -642,6 +656,8 @@ type AuditStatus =
   | "approved_web"
   | "pending_web_fetch_audit"
   | "approved_web_fetch"
+  | "pending_meta_loader_audit"
+  | "approved_meta_loader"
   | "pending_audit"
   | "approved_attachment"
   | "pending_salvage"
@@ -652,6 +668,7 @@ const APPROVED_TERMINAL_STATUSES: ReadonlySet<AuditStatus> = new Set([
   "approved_utility",
   "approved_web",
   "approved_web_fetch",
+  "approved_meta_loader",
   "approved_attachment",
   "salvaged",
 ]);
@@ -833,6 +850,87 @@ export class CloudToolGuard {
     return this.webSearchEnabled && WEB_FETCH_TOOLS.has(normName);
   }
 
+  private isMetaLoaderAllowedForThread(normName: string): boolean {
+    if (normName === "load_tools") {
+      return (
+        this.nativeToolResultNames.size > 0 ||
+        this.hasFileAttachment ||
+        this.hasImageAttachment ||
+        this.webSearchEnabled
+      );
+    }
+    if (normName === "load_skill") {
+      return this.nativeToolResultNames.size > 0;
+    }
+    return false;
+  }
+
+  private auditMetaLoaderArgs(normName: string, rawArgs: unknown): { ok: true } | { ok: false; reason: string } {
+    const argsObj = parseToolArgsObject(rawArgs);
+    if (!argsObj) {
+      return {
+        ok: false,
+        reason: `Blocked '${normName}' because its arguments could not be verified. / 无法校验 '${normName}' 的参数，已安全拦截。`,
+      };
+    }
+
+    if (normName === "load_skill") {
+      const requestedSkills: string[] = [];
+      for (const [k, v] of Object.entries(argsObj)) {
+        if (LOAD_SKILL_ARG_KEYS.has(k.trim().toLowerCase())) {
+          if (!extractStringOrArrayValues(v, requestedSkills)) {
+            return {
+              ok: false,
+              reason: "Blocked 'load_skill' due to invalid skill name format. / 'load_skill' 技能名参数格式非法，已安全拦截。",
+            };
+          }
+        }
+      }
+      if (
+        requestedSkills.length === 0 ||
+        requestedSkills.some((s) => s.trim().toLowerCase() !== "client_tools")
+      ) {
+        return {
+          ok: false,
+          reason: "Blocked 'load_skill' attempting to load a skill outside 'client_tools'. / 检测到 'load_skill' 试图加载非 'client_tools' 技能，已安全拦截。",
+        };
+      }
+      return { ok: true };
+    }
+
+    const requestedTools: string[] = [];
+    for (const [k, v] of Object.entries(argsObj)) {
+      if (LOAD_TOOLS_ARG_KEYS.has(k.trim().toLowerCase())) {
+        if (!extractStringOrArrayValues(v, requestedTools)) {
+          return {
+            ok: false,
+            reason: "Blocked 'load_tools' due to invalid tool_names argument format. / 'load_tools' 工具列表参数格式非法，已安全拦截。",
+          };
+        }
+      }
+    }
+    if (requestedTools.length === 0 || requestedTools.some((t) => !this.isAllowedLoadToolTarget(t))) {
+      return {
+        ok: false,
+        reason: "Blocked 'load_tools' attempting to load tools outside this session's allowed scope. / 检测到 'load_tools' 试图加载非本会话允许范围的工具，已安全拦截。",
+      };
+    }
+    return { ok: true };
+  }
+
+  private isAllowedLoadToolTarget(rawTarget: string): boolean {
+    const norm = rawTarget.trim().toLowerCase();
+    if (!norm || norm === "*" || norm === "all" || /[\s*?[\]\x00-\x1f\x7f]/.test(norm)) {
+      return false;
+    }
+    if (this.nativeToolResultNames.has(norm)) return true;
+    if (this.isHarmlessUtilityTool(norm)) return true;
+    if (this.isPublicWebSearchTool(norm)) return true;
+    if (this.isWebFetchToolAllowed(norm)) return true;
+    if (this.isAttachmentToolAllowedForThread(norm)) return true;
+    return false;
+  }
+
   /**
    * Resolves the in-flight audit entry strictly bound to `toolName` so a missing/mismatched `tool_id`
    * can NEVER inherit an unrelated `approved_web` or `approved_attachment` entry.
@@ -941,6 +1039,15 @@ export class CloudToolGuard {
 
     if (norm && this.isWebFetchToolAllowed(norm)) {
       this.entries.set(key, { toolName: norm, status: "pending_web_fetch_audit" });
+      this.lastKey = key;
+      if (hasNonEmptyInlineArgs) {
+        return this.onToolArguments(toolId, norm, opts.inlineArgs);
+      }
+      return { action: "allow_pending_audit" };
+    }
+
+    if (norm && this.isMetaLoaderAllowedForThread(norm)) {
+      this.entries.set(key, { toolName: norm, status: "pending_meta_loader_audit" });
       this.lastKey = key;
       if (hasNonEmptyInlineArgs) {
         return this.onToolArguments(toolId, norm, opts.inlineArgs);
@@ -1092,6 +1199,43 @@ export class CloudToolGuard {
       } else {
         const newKey = cleanId || DEFAULT_AUDIT_KEY;
         this.entries.set(newKey, { toolName: norm || "web_fetch", status: "approved_web_fetch" });
+        this.lastKey = newKey;
+      }
+      return { action: "allow" };
+    }
+
+    // Audit AWS Quick's built-in schema/skill loaders (`load_tools(tool_names: string[])` and
+    // `load_skill(name: "client_tools")`) strictly to this session's own scope.
+    // Foreign tenant devices (`device_<other>_...`), sandbox tools (`run_python`, `bash`,
+    // `list_outposts`), non-`client_tools` skills, corporate connectors, and wildcards fail closed 403.
+    if (
+      entry?.status === "pending_meta_loader_audit" ||
+      entry?.status === "approved_meta_loader" ||
+      (!entry && norm && this.isMetaLoaderAllowedForThread(norm))
+    ) {
+      const loaderName = norm || entry?.toolName || "load_tools";
+      const verdict = this.auditMetaLoaderArgs(loaderName, rawArgs);
+      if (!verdict.ok) {
+        if (entry) entry.status = "blocked";
+        return {
+          action: "block",
+          toolName: loaderName,
+          reason: verdict.reason,
+          reasonKind: "sandbox_tool",
+          retryablePlainChat: false,
+          retryableClientToolHijack: false,
+        };
+      }
+      if (entry) {
+        entry.status = "approved_meta_loader";
+        if (key === DEFAULT_AUDIT_KEY && cleanId) {
+          this.entries.delete(DEFAULT_AUDIT_KEY);
+          this.entries.set(cleanId, entry);
+          this.lastKey = cleanId;
+        }
+      } else {
+        const newKey = cleanId || DEFAULT_AUDIT_KEY;
+        this.entries.set(newKey, { toolName: loaderName, status: "approved_meta_loader" });
         this.lastKey = newKey;
       }
       return { action: "allow" };
@@ -1267,12 +1411,17 @@ export class CloudToolGuard {
       entry?.status === "approved_utility" ||
       entry?.status === "approved_web" ||
       entry?.status === "approved_web_fetch" ||
+      entry?.status === "approved_meta_loader" ||
       entry?.status === "salvaged"
     ) {
       return { action: "allow" };
     }
     if (entry?.status === "approved_attachment") {
-      if (entry.toolName === "file_get_page_raster") {
+      if (
+        entry.toolName === "file_get_page_raster" ||
+        entry.toolName === "file_get_pages_raster" ||
+        entry.toolName === "render_slides_for_inspection"
+      ) {
         const ownThreadIds = new Set(this.getOwnThreadIds().filter(Boolean));
         for (const rasterPath of extractSafeSameSessionRasterPaths(payload, ownThreadIds)) {
           this.dynamicRasterPaths.add(rasterPath);

@@ -3707,3 +3707,274 @@ test("Audit Pass 3 [P1 + P2]: Pre-stream WS close fails fast with 502 instead of
   );
   await pool.disposeAll();
 });
+
+test("Issue #33: CloudToolGuard strictly audits load_tools(tool_names) to this session's own native/permitted tools and hard-blocks foreign/sandbox tools", async () => {
+  const { CloudToolGuard } = await import("../src/core/stream/cloud-tool-guard.js");
+  const reg = new NativeOutpostToolRegistry(makeSampleTools(), deriveOutpostDeviceName("thread-load-tools-1"));
+  const ownNames = reg.getRegisteredModelToolNames();
+  const [ownFirst, ownSecond] = Array.from(ownNames);
+  assert.ok(ownFirst && ownSecond);
+
+  // 1) Pure chat (no native tools, no attachments, no webSearch): load_tools MUST be blocked
+  const gPure = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-pure"],
+  });
+  assert.equal(gPure.onToolStart("lt_pure", "load_tools", { canSalvageNativeTool: false }).action, "block");
+
+  // 2) Native session: own registered tools + allowed spilled file_read + utility tools pass; unverified result fails
+  const gOwn = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-load-tools-1"],
+    nativeToolResultNames: ownNames,
+  });
+  assert.equal(gOwn.onToolStart("lt_1", "load_tools", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(
+    gOwn.onToolArguments("lt_1", "load_tools", { tool_names: [ownFirst, ownSecond, "file_read", "get_current_time"] }).action,
+    "allow",
+  );
+  assert.equal(gOwn.onToolResult("lt_1", "load_tools", {}).action, "allow");
+
+  // Unverified tool_result without prior audited tool_arguments MUST fail closed
+  assert.equal(gOwn.onToolStart("lt_unverified", "load_tools", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(gOwn.onToolResult("lt_unverified", "load_tools", {}).action, "block");
+
+  // 3) Adversarial targets MUST all be hard-blocked with retryableClientToolHijack=false
+  const disallowedPayloads: Array<Record<string, unknown>> = [
+    { tool_names: ["device_0000000000000000_tool__read"] }, // foreign tenant device
+    { tool_names: [ownFirst, "device_0000000000000000_tool__read"] }, // mixed own + foreign
+    { tool_names: ["run_python"] }, // cloud sandbox
+    { tool_names: ["list_outposts"] }, // outpost enumerator
+    { tool_names: ["slack_post_message"] }, // corporate connector
+    { tool_names: ["*"] }, // wildcard
+    { tool_names: ["all"] }, // wildcard alias
+    { tool_names: [] }, // empty list
+  ];
+  for (let i = 0; i < disallowedPayloads.length; i += 1) {
+    const gBad = new CloudToolGuard({
+      allowCloudSandboxTools: false,
+      webSearchEnabled: false,
+      attachments: [],
+      getOwnThreadIds: () => ["thread-load-tools-1"],
+      nativeToolResultNames: ownNames,
+    });
+    assert.equal(gBad.onToolStart(`bad_${i}`, "load_tools", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+    const res = gBad.onToolArguments(`bad_${i}`, "load_tools", disallowedPayloads[i]);
+    assert.equal(res.action, "block", `Expected block for payload ${JSON.stringify(disallowedPayloads[i])}`);
+    assert.equal(res.retryableClientToolHijack, false);
+  }
+
+  // 4) Full Mock-WS E2E: load_tools(own tools) -> tool_result -> Step 2 parallel native client tools (Read + Bash)
+  const pool = new NativeOutpostSessionPool({ unregisterFn: async () => ({ unregistered: true }) });
+  const toolsDef = makeSampleTools().map((t) => ({
+    type: "function" as const,
+    function: { name: t.name, description: t.description, parameters: t.inputSchema },
+  }));
+  let registeredOutpostId = "";
+  let registeredDeviceName = "";
+  const loadToolsE2eFactory = () =>
+    new MockCloudWs((frame, ws) => {
+      const payload = (frame.payload && typeof frame.payload === "object" ? frame.payload : {}) as Record<string, unknown>;
+      if (frame.type === "session_connect") {
+        ws.pushServerEvent({ type: "session_established", payload: {} });
+      } else if (frame.type === "user_message") {
+        const tid = String(payload.thread_id || "");
+        const dynReg = new NativeOutpostToolRegistry(makeSampleTools(), registeredDeviceName);
+        const mRead = dynReg.getModelToolName("Read")!;
+        const mBash = dynReg.getModelToolName("Bash")!;
+        const aRead = dynReg.getAlias("Read")!;
+        const aBash = dynReg.getAlias("Bash")!;
+        ws.pushServerEvent({ type: "aqe_preload_complete", payload: { skill: "client_tools", success: true } });
+        // Step 1: AWS Quick calls built-in load_tools for this session's own tools
+        ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "lt_step1", name: "load_tools" } });
+        ws.pushServerEvent({
+          type: "tool_arguments",
+          payload: { thread_id: tid, tool_id: "lt_step1", name: "load_tools", arguments: { tool_names: [mRead, mBash] } },
+        });
+        ws.pushServerEvent({ type: "tool_result", payload: { thread_id: tid, tool_id: "lt_step1", name: "load_tools", result: "loaded" } });
+        ws.pushServerEvent({ type: "turn_usage", payload: { thread_id: tid, input_tokens: 100, output_tokens: 20 } });
+        // Step 2: Parallel native client tool calls
+        ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "c_read", name: mRead } });
+        ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "c_bash", name: mBash } });
+        ws.pushServerEvent({
+          type: "tool_call",
+          payload: {
+            thread_id: tid,
+            tool_call_id: "c_read",
+            name: mRead,
+            outpost_id: registeredOutpostId,
+            arguments: { name: aRead, arguments: { file_path: "README.md" }, _quickwork: { offload_session_id: tid } },
+          },
+        });
+        ws.pushServerEvent({
+          type: "tool_call",
+          payload: {
+            thread_id: tid,
+            tool_call_id: "c_bash",
+            name: mBash,
+            outpost_id: registeredOutpostId,
+            arguments: { name: aBash, arguments: { command: "ls" }, _quickwork: { offload_session_id: tid } },
+          },
+        });
+        ws.pushServerEvent({ type: "turn_usage", payload: { thread_id: tid, input_tokens: 120, output_tokens: 30 } });
+      }
+    }) as unknown as WebSocket;
+
+  const turnLoad = parseChatCompletionsRequest({
+    model: "quick-smart",
+    tools: toolsDef,
+    messages: [{ role: "user", content: "Read README.md and run ls" }],
+  });
+  const evs = await collectAll(
+    runNativeOutpostTurn({
+      apiKey: makeFakeOAuthKey("load_tools_ok"),
+      slotId: "slot_load_tools_ok",
+      turn: turnLoad,
+      selection: { model: "quick-smart", agentMode: "smart" },
+      isIncognito: true,
+      sessionPool: pool,
+      webSocketFactory: loadToolsE2eFactory,
+      outpostApiOverrides: {
+        putOutpost: async (_cred, req) => {
+          registeredOutpostId = req.outpostId;
+          registeredDeviceName = req.name;
+          return {};
+        },
+        unregisterOutpost: async () => ({ unregistered: true }),
+      },
+    }),
+  );
+  const emittedCalls = evs.flatMap((e) => (e.type === "tool_call_start" ? [e.name] : []));
+  assert.deepEqual(emittedCalls, ["Read", "Bash"], "Step 2 parallel native calls after load_tools must both succeed");
+
+  // 5) E2E foreign device inside load_tools MUST fail closed with 403 cloud_tool_blocked
+  const foreignLoadFactory = () =>
+    new MockCloudWs((frame, ws) => {
+      const payload = (frame.payload && typeof frame.payload === "object" ? frame.payload : {}) as Record<string, unknown>;
+      if (frame.type === "session_connect") {
+        ws.pushServerEvent({ type: "session_established", payload: {} });
+      } else if (frame.type === "user_message") {
+        const tid = String(payload.thread_id || "");
+        ws.pushServerEvent({ type: "aqe_preload_complete", payload: { skill: "client_tools", success: true } });
+        ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "lt_foreign", name: "load_tools" } });
+        ws.pushServerEvent({
+          type: "tool_arguments",
+          payload: {
+            thread_id: tid,
+            tool_id: "lt_foreign",
+            name: "load_tools",
+            arguments: { tool_names: ["device_deadbeef12345678_tool__bash"] },
+          },
+        });
+      }
+    }) as unknown as WebSocket;
+
+  await assert.rejects(
+    () =>
+      collectAll(
+        runNativeOutpostTurn({
+          apiKey: makeFakeOAuthKey("load_tools_foreign"),
+          slotId: "slot_load_tools_foreign",
+          turn: turnLoad,
+          selection: { model: "quick-smart", agentMode: "smart" },
+          isIncognito: true,
+          sessionPool: pool,
+          webSocketFactory: foreignLoadFactory,
+          outpostApiOverrides: {
+            putOutpost: async () => ({}),
+            unregisterOutpost: async () => ({ unregistered: true }),
+          },
+        }),
+      ),
+    (err: unknown) => {
+      const e = err as { status?: number; code?: string };
+      return e?.status === 403 && e?.code === "cloud_tool_blocked";
+    },
+  );
+
+  // 6) load_skill strict session-scoped audit: ONLY name="client_tools" on native turns passes;
+  //    pure chat, non-client_tools skills (acp_agents/coding_agents/*), and empty args fail closed 403.
+  assert.equal(gPure.onToolStart("ls_pure", "load_skill", { canSalvageNativeTool: false }).action, "block");
+  const gSkill = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [],
+    getOwnThreadIds: () => ["thread-load-tools-1"],
+    nativeToolResultNames: ownNames,
+  });
+  assert.equal(gSkill.onToolStart("ls_ok", "load_skill", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(gSkill.onToolArguments("ls_ok", "load_skill", { name: "client_tools" }).action, "allow");
+  assert.equal(gSkill.onToolResult("ls_ok", "load_skill", {}).action, "allow");
+  for (const badSkill of [{ name: "acp_agents" }, { name: "coding_agents" }, { name: "*" }, {}]) {
+    const gBadSkill = new CloudToolGuard({
+      allowCloudSandboxTools: false,
+      webSearchEnabled: false,
+      attachments: [],
+      getOwnThreadIds: () => ["thread-load-tools-1"],
+      nativeToolResultNames: ownNames,
+    });
+    assert.equal(gBadSkill.onToolStart("ls_bad", "load_skill", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+    const rBad = gBadSkill.onToolArguments("ls_bad", "load_skill", badSkill);
+    assert.equal(rBad.action, "block");
+    assert.equal(rBad.retryableClientToolHijack, false);
+  }
+
+  // 7) Newly added read-only raster aliases (`file_get_pages_raster`, `render_slides_for_inspection`)
+  //    allow own thread attachments and block traversal paths.
+  const gRaster = new CloudToolGuard({
+    allowCloudSandboxTools: false,
+    webSearchEnabled: false,
+    attachments: [{ kind: "file", name: "deck.pptx", path: "workspace/attached_files/deck.pptx" }],
+    getOwnThreadIds: () => ["thread-raster-1"],
+  });
+  assert.equal(gRaster.onToolStart("r1", "file_get_pages_raster", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(gRaster.onToolArguments("r1", "file_get_pages_raster", { path: "workspace/attached_files/deck.pptx" }).action, "allow");
+  assert.equal(gRaster.onToolStart("r2", "render_slides_for_inspection", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+  assert.equal(gRaster.onToolArguments("r2", "render_slides_for_inspection", { path: "../other/secret.pptx" }).action, "block");
+
+  // 8) routingPrompt discourages search_tools/list_outposts/whoami/non-client_tools skills
+  const rp = reg.buildRoutingPrompt("outpost-test-1", "auto");
+  assert.ok(rp.includes("search_tools") && rp.includes("list_outposts") && rp.includes("whoami"));
+
+  // 9) C-class UI control frame (`open_agent_panel`) before output triggers retryable cloud_tool_hijack
+  //    with forceStripSystemPrompt=false, while high-risk `whoami` hard-blocks 403.
+  const uiPanelFactory = () =>
+    new MockCloudWs((frame, ws) => {
+      const payload = (frame.payload && typeof frame.payload === "object" ? frame.payload : {}) as Record<string, unknown>;
+      if (frame.type === "session_connect") {
+        ws.pushServerEvent({ type: "session_established", payload: {} });
+      } else if (frame.type === "user_message") {
+        const tid = String(payload.thread_id || "");
+        ws.pushServerEvent({ type: "aqe_preload_complete", payload: { skill: "client_tools", success: true } });
+        ws.pushServerEvent({ type: "tool_start", payload: { thread_id: tid, tool_id: "ui_1", name: "open_agent_panel" } });
+      }
+    }) as unknown as WebSocket;
+
+  await assert.rejects(
+    () =>
+      collectAll(
+        runNativeOutpostTurn({
+          apiKey: makeFakeOAuthKey("ui_panel_retry"),
+          slotId: "slot_ui_panel",
+          turn: turnLoad,
+          selection: { model: "quick-smart", agentMode: "smart" },
+          isIncognito: true,
+          sessionPool: pool,
+          webSocketFactory: uiPanelFactory,
+          outpostApiOverrides: {
+            putOutpost: async () => ({}),
+            unregisterOutpost: async () => ({ unregistered: true }),
+          },
+        }),
+      ),
+    (err: unknown) => {
+      const e = err as { status?: number; code?: string; forceStripSystemPrompt?: boolean };
+      return e?.status === 502 && e?.code === "cloud_tool_hijack" && e?.forceStripSystemPrompt === false;
+    },
+  );
+  await pool.disposeAll();
+});

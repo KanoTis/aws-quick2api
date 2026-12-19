@@ -70,16 +70,22 @@ import {
 
 const EMPTY_BUF = Buffer.alloc(0);
 /**
- * Harmless AWS Quick built-in UI reaction frames (`ephemeral_react`, `task_react`, `message_react`)
- * that have no filesystem/shell execution surface. When triggered before any client output on a
- * native outpost turn, kill the session cleanly and trigger 1-shot Stage 3 `cloud_tool_hijack` retry
- * instead of failing with a hard 403. Sandbox execution tools (`run_python`, `bash`, etc.) remain
- * strictly hard-blocked with 403 `cloud_tool_blocked`.
+ * Harmless stateless AWS Quick UI / control meta-tools that have no filesystem, account-data,
+ * or shell execution surface. When triggered before any client output on a native outpost turn,
+ * kill the session cleanly and trigger 1-shot Stage 3 `cloud_tool_hijack` retry instead of failing
+ * with a hard 403. Sandbox execution and account-enumeration tools (`run_python`, `bash`,
+ * `list_outposts`, `whoami`, `search_tools`, etc.) remain strictly hard-blocked with 403.
  */
 const RETRYABLE_NATIVE_UI_REACTION_TOOLS: ReadonlySet<string> = new Set([
   "ephemeral_react",
   "task_react",
   "message_react",
+  "open_agent_panel",
+  "show_agent_templates",
+  "propose_agent_shape",
+  "propose_workdir",
+  "get_surface_capabilities",
+  "complete",
 ]);
 const DEFAULT_RUN_MAX_TIMEOUT_MS = 120_000;
 const STREAM_PING_INTERVAL_MS = 25_000;
