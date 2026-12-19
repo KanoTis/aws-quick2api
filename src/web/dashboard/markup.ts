@@ -364,6 +364,7 @@ export const DASHBOARD_MARKUP = `
                     <button type="button" class="act-dd-item" id="credSyncAgentsBtn" role="menuitem" title="批量为勾选或已启用账号新增/同步 AWS Quick 云端智能体并设为默认">同步云端智能体</button>
                     <button type="button" class="act-dd-item" id="credBatchRecheckBtn" role="menuitem" title="清除冷却并尝试复活、重测已停用或异常凭证的连通性">重测异常凭证</button>
                     <button type="button" class="act-dd-item" id="credClearSessionsBtn" role="menuitem">清理云端会话</button>
+                    <button type="button" class="act-dd-item" id="credDisableExtensionsBtn" role="menuitem" title="关闭所选/已启用账号已启用的全部 skill 与 connector">关闭账号技能与连接器</button>
                     <div class="act-dd-sep"></div>
                     <button type="button" class="act-dd-item danger" id="credPurgeSuspendedBtn" role="menuitem" title="一键移除所有已被 AWS 风控冻结（403 Account on Hold）且无法救活的凭证">清理冻结凭证</button>
                   </div>

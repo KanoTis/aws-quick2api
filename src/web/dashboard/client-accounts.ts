@@ -1240,6 +1240,54 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
       }
     };
 
+    if ($("credDisableExtensionsBtn")) {
+      $("credDisableExtensionsBtn").onclick = async () => {
+        if (activeCredBatch) return;
+        const ids = [...selectedCredIds];
+        const filterActive = ids.length === 0 && isCredFilterActive();
+        const filteredIds = filterActive ? getFilteredCreds().map((s) => s.slotId) : [];
+        const defaultIds = poolSlotsCache
+          .filter((s) => {
+            const cat = classifySlotStatus(s);
+            return cat !== "account_suspended" && cat !== "token_revoked";
+          })
+          .map((s) => s.slotId);
+        const rawTargetIds = ids.length > 0 ? ids : (filterActive ? filteredIds : defaultIds);
+        const targetIds = sortTargetIdsByVisualOrder(rawTargetIds);
+        const totalCount = targetIds.length;
+        if (!totalCount) {
+          return notify(filterActive ? tr("当前筛选结果为空，没有可处理的账号。", "No matching accounts to process.") : tr("当前没有可处理的账号。", "No accounts available to process."), true);
+        }
+        const ok = await uiConfirm({
+          title: tr("关闭账号技能与连接器 (" + totalCount + " 个账号)", "Disable Account Skills & Connectors (" + totalCount + ")"),
+          desc: tr("将关闭所选 " + totalCount + " 个账号上已启用的全部 skill 与 connector（技能用 skill_toggle，连接器用 PPS 策略 ALWAYS_DENY）。确定继续吗？", "Disables every enabled skill and connector on the " + totalCount + " account(s) (skills via skill_toggle, connectors via PPS ALWAYS_DENY). Continue?"),
+          okText: tr("立即关闭", "Disable Now"),
+          danger: true,
+        });
+        if (!ok) return;
+        const btn = $("credDisableExtensionsBtn");
+        btn.disabled = true;
+        const label = btn.textContent;
+        btn.textContent = tr("正在关闭...", "Disabling...");
+        try {
+          const r = await api("/v1/admin/account-extensions/disable", {
+            method: "POST",
+            body: JSON.stringify({ slotIds: targetIds }),
+          });
+          const failed = r.failed || 0;
+          notify(tr(
+            "已关闭 " + (r.disabledSkills || 0) + " 个技能、" + (r.disabledConnectors || 0) + " 个连接器" + (failed ? "（" + failed + " 个账号失败）" : ""),
+            "Disabled " + (r.disabledSkills || 0) + " skills and " + (r.disabledConnectors || 0) + " connectors" + (failed ? " (" + failed + " failed)" : "")
+          ), failed > 0 && !(r.disabledSkills || r.disabledConnectors));
+        } catch (e) {
+          notify(e.message, true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = label;
+        }
+      };
+    }
+
     if ($("credClearSessionsBtn")) {
       $("credClearSessionsBtn").onclick = async () => {
         if (activeCredBatch) return;
